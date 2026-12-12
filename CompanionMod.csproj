@@ -1,0 +1,76 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net472</TargetFramework>
+    <AssemblyName>CompanionMod</AssemblyName>
+    <RootNamespace>CompanionMod</RootNamespace>
+    <LangVersion>latest</LangVersion>
+    <Version>1.0.0.0</Version>
+    <DebugType>portable</DebugType>
+    <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
+    <OutputPath>bin\$(Configuration)\</OutputPath>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+  </PropertyGroup>
+
+  <!--
+    Where Hollow Knight is installed. Either edit the fallback below, set an environment variable called
+    HollowKnightDir, or build with:  dotnet build -c Release -p:HollowKnightDir="D:\Games\Hollow Knight"
+    The folder must already have the Modding API installed (Lumafly does that).
+  -->
+  <PropertyGroup>
+    <HollowKnightDir Condition="'$(HollowKnightDir)' == ''">C:\Program Files (x86)\Steam\steamapps\common\Hollow Knight</HollowKnightDir>
+    <ManagedDir>$(HollowKnightDir)\hollow_knight_Data\Managed</ManagedDir>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Reference Include="Assembly-CSharp">
+      <HintPath>$(ManagedDir)\Assembly-CSharp.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="MMHOOK_Assembly-CSharp">
+      <HintPath>$(ManagedDir)\MMHOOK_Assembly-CSharp.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="PlayMaker">
+      <HintPath>$(ManagedDir)\PlayMaker.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="MonoMod.RuntimeDetour">
+      <HintPath>$(ManagedDir)\MonoMod.RuntimeDetour.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="MonoMod.Utils">
+      <HintPath>$(ManagedDir)\MonoMod.Utils.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="UnityEngine">
+      <HintPath>$(ManagedDir)\UnityEngine.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="UnityEngine.CoreModule">
+      <HintPath>$(ManagedDir)\UnityEngine.CoreModule.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="UnityEngine.Physics2DModule">
+      <HintPath>$(ManagedDir)\UnityEngine.Physics2DModule.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="UnityEngine.AudioModule">
+      <HintPath>$(ManagedDir)\UnityEngine.AudioModule.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="UnityEngine.InputLegacyModule">
+      <HintPath>$(ManagedDir)\UnityEngine.InputLegacyModule.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+  </ItemGroup>
+
+  <!-- Copies the finished DLL into the game's Mods folder so a build can be tested straight away. -->
+  <Target Name="InstallToGame" AfterTargets="Build" Condition="Exists('$(HollowKnightDir)\hollow_knight_Data\Managed\Mods')">
+    <MakeDir Directories="$(HollowKnightDir)\hollow_knight_Data\Managed\Mods\CompanionMod" />
+    <Copy SourceFiles="$(OutputPath)CompanionMod.dll;$(OutputPath)CompanionMod.pdb"
+          DestinationFolder="$(HollowKnightDir)\hollow_knight_Data\Managed\Mods\CompanionMod"
+          ContinueOnError="true" />
+  </Target>
+
+</Project>

@@ -1,0 +1,15 @@
+# Build output
+bin/
+obj/
+*.dll
+*.pdb
+*.zip
+
+# Editors
+.vs/
+.vscode/
+*.user
+*.suo
+
+# Never commit the game's own files
+hollow_knight_Data/
