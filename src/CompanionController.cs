@@ -5,9 +5,9 @@ using UnityEngine;
 
 namespace CompanionMod
 {
-    public class CompanionController : MonoBehaviour
+    public partial class CompanionController : MonoBehaviour
     {
-        private enum Mode { Normal, Frozen, Recoiling, Dashing, Art, Spell, SuperDash }
+        private enum Mode { Normal, Frozen, Recoiling, Dashing, Art, Spell, SuperDash, Heal, Parry, Barb }
         private enum SdPhase { None, Charge, Dash, Brake, Wall }
         private enum AttackKind { None, Side, Up, Down }
         private enum Art { None, Charge, Great, DashSlash, CycloneStart, CycloneSpin, CycloneEnd }
@@ -81,7 +81,7 @@ namespace CompanionMod
         private const float SdCombatMaxGap = 16f;
         private const float SdCombatChance = 0.5f;
         private const float SdCombatCooldown = 10f;
-        private const float SdCatchUpDistance = 14f;
+        private const float SdCopyWindow = 4f;       // a companion copies the player's Crystal Heart within this many seconds
         private const float SdCatchUpCooldown = 5f;
         private const float SdOvershoot = 2.5f;
 
@@ -92,9 +92,25 @@ namespace CompanionMod
         private const float PogoReach = 1.2f;
         private const float PogoSpikeScan = 2.2f;
 
-        // Bosses: anything with at least this much health is fought on its own, anywhere within BossRange.
+        // Bosses are fought on their own, anywhere within BossRange. Something counts as a boss when the most health it
+        // has ever shown is at least BossHealth, or (with at least BossMinHealth) when it is in a Godhome arena, has a
+        // boss name or stands in a boss room. The highest health seen is remembered, so a boss that has been worn down
+        // below the limit is still a boss.
         private const int BossHealth = 150;
+        private const int BossMinHealth = 60;
         private const float BossRange = 45f;
+        private static readonly string[] BossNames =
+        {
+            "boss", "false knight", "mantis lord", "mage lord", "soul master", "soul warrior", "soul tyrant", "hornet",
+            "mawlek", "dung defender", "fluke mother", "flukemarm", "hive knight", "vengefly king", "giant fly",
+            "gruz mother", "big fly", "broken vessel", "lost kin", "infected knight", "watcher knight", "black knight",
+            "nosk", "collector", "uumuu", "traitor lord", "grimm", "nightmare king", "radiance", "hollow knight",
+            "white defender", "grey prince", "zote", "oblobble", "gorb", "elder hu", "marmu", "galien", "markoth",
+            "xero", "no eyes", "crystal guardian", "enraged guardian", "lancer", "sisters", "pure vessel",
+            "paintmaster", "sheo", "god tamer", "mega moss", "mega jellyfish", "giant buzzer", "mantis petra"
+        };
+        private static readonly Dictionary<int, int> seenMaxHp = new Dictionary<int, int>();
+        private static readonly HashSet<int> loggedClass = new HashSet<int>();
 
         // Lost detection.
         private const float LostDistance = 9f;
@@ -108,6 +124,15 @@ namespace CompanionMod
         private const float NavStallStep = 3.5f;
         private const float NavReplanInterval = 1.2f;
         private const float NavReplanShift = 3f;
+        private const float CrystalStopShort = 4f;   // a Crystal Heart route stops this far before the landing
+
+        // Party: followers stand a little further back each, and copy the player's own route (PlayerTrail).
+        private const float RankSpacing = 1.4f;
+        private const float TrailAttachScore = 4.5f;
+        private const int TrailRunAhead = 20;
+        private const float TrailStall = 4f;
+        private const float TrailGiveUpPause = 3f;
+        private const float TrailMaxAge = 20f;   // moves older than this (seconds) are not copied
 
         private const int TerrainMask = (1 << 8) | (1 << 25);
         private const int WallMask = 1 << 8;
@@ -161,6 +186,9 @@ namespace CompanionMod
         private bool sdOk;
         private SdPhase sdPhase = SdPhase.None;
         private float sdDir, sdStopX, sdPhaseStart, sdPhaseEnd, nextSdTime, nextSdRoll;
+        private int sdSeen = -1;          // how many of the player's Crystal Heart dashes this companion has noticed
+        private bool sdCopyPending;       // the player flew and this companion has not copied it yet
+        private bool sdCopy;              // the dash in progress copies the player's
         private int sdSteps;
         private bool sdCombat;
 
@@ -185,6 +213,29 @@ namespace CompanionMod
         private float navBestDist = float.MaxValue;
         private Vector2 navGoal;
         private bool navActive, navTeleportNow;
+
+        // Trail following state.
+        private bool trailActive;
+        private int trailSeq, trailEpoch = -1, trailLastSeq = -1;
+        private int trailDone;   // everything on the trail up to this point is used up for this companion
+        private float trailAdvanceTime, trailBest, trailBlockedUntil, trailLogTime = -10f;
+
+        // Jump length. The step count of the jump in progress, and a count to use for the next jump (0 = normal).
+        private int jumpStepLimit, pendingJumpSteps;
+
+        // Which party slot this companion fills (0 to 3).
+        public int Slot;
+
+        private int Rank
+        {
+            get { return CompanionModMain.RankOf(this); }
+        }
+
+        // The enemy this companion is fighting (other companions pick someone else when they can).
+        internal HealthManager TargetEnemy
+        {
+            get { return targetHm; }
+        }
 
         // Spike hit spark, taken from the spike's own TinkEffect the first time one is hit.
         private static GameObject tinkEffectCache;
@@ -262,6 +313,24 @@ namespace CompanionMod
             anim = GetComponent<tk2dSpriteAnimator>();
             meshRenderer = GetComponent<MeshRenderer>();
             rootAudio = GetComponent<AudioSource>();
+            attacksRoot = transform.Find("Attacks");
+            if (IsHornet)
+            {
+                try
+                {
+                    SetupHornet();   // swaps anim and meshRenderer over to her
+                }
+                catch (System.Exception e)
+                {
+                    CompanionModMain.Say("Hornet setup failed, using the Knight's look: " + e);
+                    IsHornet = false;
+                    if (hornetVisual != null) Destroy(hornetVisual);
+                    GetComponent<MeshRenderer>().enabled = true;
+                    GetComponent<tk2dSpriteAnimator>().enabled = true;
+                    anim = GetComponent<tk2dSpriteAnimator>();
+                    meshRenderer = GetComponent<MeshRenderer>();
+                }
+            }
 
             attacksRoot = transform.Find("Attacks");
             slash = attacksRoot.Find("Slash").GetComponent<NailSlash>();
@@ -289,6 +358,7 @@ namespace CompanionMod
             runSpeed = hero.RUN_SPEED;
             jumpSpeed = hero.JUMP_SPEED;
             jumpSteps = hero.JUMP_STEPS;
+            jumpStepLimit = jumpSteps;
             maxFall = hero.MAX_FALL_VELOCITY;
             gravity = hero.DEFAULT_GRAVITY;
             attackDuration = hero.ATTACK_DURATION;
@@ -312,6 +382,7 @@ namespace CompanionMod
             dashSpeed = ReadHeroField("DASH_SPEED", 20f);
             dashTime = ReadHeroField("DASH_TIME", 0.25f);
             dashCooldown = ReadHeroField("DASH_COOLDOWN", 0.6f);
+            if (IsHornet) ApplyHornetStats();
             shadowCooldown = ReadHeroField("SHADOW_DASH_COOLDOWN", 1.5f);
             doubleJumpSteps = ReadHeroField("DOUBLE_JUMP_STEPS", 9);
             wallSlideFloor = ReadHeroField("WALLSLIDE_SPEED", -8f);
@@ -385,6 +456,12 @@ namespace CompanionMod
         }
 
         private float CurrentRunSpeed(PlayerData pd)
+        {
+            float speed = BaseRunSpeed(pd);
+            return IsHornet ? speed * HornetSpeed : speed;
+        }
+
+        private float BaseRunSpeed(PlayerData pd)
         {
             if (CompanionModMain.Cfg.Speed != 0) return runSpeed;
             if (IsWalkZone()) return walkSpeed;
@@ -558,7 +635,7 @@ namespace CompanionMod
         {
             foreach (string clipName in names)
             {
-                if (anim.GetClipByName(clipName) == null)
+                if (FindClip(clipName) == null)
                 {
                     CompanionModMain.Say("Missing animation clip: " + clipName);
                     return false;
@@ -618,7 +695,7 @@ namespace CompanionMod
 
         private void OnDestroy()
         {
-            if (CompanionModMain.Companion == this) CompanionModMain.Companion = null;
+            CompanionModMain.Party.Remove(this);
         }
 
         private AudioSource FindSound(string soundName)
@@ -636,6 +713,8 @@ namespace CompanionMod
                 return;
             }
 
+            UpdateBench();
+
             GameManager gm = GameManager.instance;
             if (gm != null)
             {
@@ -647,11 +726,16 @@ namespace CompanionMod
 
                 bool ok = gm.IsGameplayScene() && !hero.cState.transitioning;
                 if (!ok) EnterWaiting();
-                else if (waitingForHero && hero.acceptingInput && gm.gameState == GlobalEnums.GameState.PLAYING)
+                else if (waitingForHero && !dead && hero.acceptingInput && gm.gameState == GlobalEnums.GameState.PLAYING)
                     LeaveWaiting();
             }
 
             if (waitingForHero) return;
+            if (dead)
+            {
+                meshRenderer.enabled = true;   // the death animation plays (see StepDeath)
+                return;
+            }
             UpdateAnimation();
             UpdateBlink();
         }
@@ -684,7 +768,7 @@ namespace CompanionMod
             rb.simulated = true;
             meshRenderer.enabled = true;
             waitingForHero = false;
-            anim.Play("Idle");
+            PlayAnim("Idle");
         }
 
         private void Teleport()
@@ -698,9 +782,17 @@ namespace CompanionMod
             navActive = false;
             navNaiveTimer = 0f;
             navBestDist = float.MaxValue;
+            trailActive = false;
+            pendingJumpSteps = 0;
+            if (CompanionModMain.Trail != null) trailDone = CompanionModMain.Trail.Latest;
             Vector3 hp = hero.transform.position;
             float side = hero.cState.facingRight ? -1f : 1f;
-            Vector3 p = new Vector3(hp.x + side * 1.2f, hp.y + 0.3f, hp.z + 0.01f);
+
+            // Behind the player, a little further for each companion in the party, but not through a wall.
+            float away = 1.2f + Rank * 1.1f;
+            RaycastHit2D wall = Physics2D.Raycast(new Vector2(hp.x, hp.y), new Vector2(side, 0f), away + 0.5f, TerrainMask);
+            if (wall.collider != null) away = Mathf.Max(0.2f, wall.distance - 0.6f);
+            Vector3 p = new Vector3(hp.x + side * away, hp.y + 0.3f, hp.z + 0.01f);
             transform.position = p;
             rb.position = new Vector2(p.x, p.y);
             rb.velocity = Vector2.zero;
@@ -731,7 +823,13 @@ namespace CompanionMod
             Vector2 pos = body.bounds.center;
             Vector2 hp = hero.transform.position;
 
-            if (Vector2.Distance(pos, hp) > (bossMode ? TeleportDistance * 2f : TeleportDistance) || pos.y < hp.y - 20f)
+            if (dead)
+            {
+                StepDeath();
+                return;
+            }
+
+            if (Vector2.Distance(pos, hp) > (bossMode ? TeleportDistance * 2f : TeleportDistance) * (retreating ? 1.6f : 1f) || pos.y < hp.y - 20f)
             {
                 Teleport();
                 return;
@@ -758,6 +856,24 @@ namespace CompanionMod
                     mode = Mode.Normal;
                     rb.gravityScale = gravity;
                 }
+                return;
+            }
+
+            if (mode == Mode.Heal)
+            {
+                StepHeal();
+                return;
+            }
+
+            if (mode == Mode.Parry)
+            {
+                StepParry();
+                return;
+            }
+
+            if (mode == Mode.Barb)
+            {
+                StepBarb();
                 return;
             }
 
@@ -796,18 +912,44 @@ namespace CompanionMod
                 CheckPogo();
             float actualVx = rb.velocity.x;
 
-            ChooseTarget(pos, hp);
+            // Mortal companions dodge enemy attacks and heal when it is safe.
+            if (TryRiposte()) return;
+            if (TryParry(pos)) return;
+            if (TryDodge(pd, pos)) return;
+            bool retreat = UpdateRetreat(pos, hp);
+            if (TryHeal(pd, pos, hp)) return;
+
+            if (retreat)
+            {
+                // Running from the fight to heal: no target, no route to the player.
+                target = null;
+                targetHm = null;
+                navPath = null;
+                navActive = false;
+                trailActive = false;
+            }
+            else
+            {
+                ChooseTarget(pos, hp);
+            }
             if (target != null)
             {
                 navPath = null;
                 navActive = false;
+                trailActive = false;
             }
-            if (navPath == null && CheckLost(pos, hp, dt)) return;
+            if (!retreat && navPath == null && !trailActive && CheckLost(pos, hp, dt)) return;
             float goalX = target != null ? TargetBounds().center.x : hp.x;
             float goalY = target != null ? TargetBounds().center.y : hp.y;
 
             float dir = 0f;
-            if (target != null)
+            if (retreat)
+            {
+                dir = retreatDir;
+                goalX = pos.x + retreatDir * 8f;
+                goalY = pos.y;
+            }
+            else if (target != null)
             {
                 Bounds tb = TargetBounds();
                 float dx = tb.center.x - pos.x;
@@ -830,9 +972,15 @@ namespace CompanionMod
                     }
                 }
             }
+            else if (UpdateTrail(pd, pos, hp, ref dir, ref goalX, ref goalY))
+            {
+                // The player's own route drives the movement this step (it may have started a dash or a jump).
+                if (mode != Mode.Normal) return;
+            }
             else if (UpdateNav(pd, pos, hp, dt, ref dir, ref goalX, ref goalY))
             {
-                // A route to the player drives the movement this step.
+                // A route to the player drives the movement this step (it may have started a Crystal Heart dash).
+                if (mode != Mode.Normal) return;
             }
             else if (navTeleportNow)
             {
@@ -842,10 +990,12 @@ namespace CompanionMod
             }
             else
             {
+                // Each companion in the party stands a little further from the player than the one before.
+                float spacing = Rank * RankSpacing;
                 float dx = hp.x - pos.x;
                 float adx = Mathf.Abs(dx);
-                if (following) { if (adx < FollowStop) following = false; }
-                else if (adx > FollowStart) following = true;
+                if (following) { if (adx < FollowStop + spacing) following = false; }
+                else if (adx > FollowStart + spacing) following = true;
                 if (following) dir = Mathf.Sign(dx);
             }
 
@@ -859,6 +1009,7 @@ namespace CompanionMod
             // Nail arts first, then dash / double jump. Both use the current save's unlock flags.
             if (TryStartArt(pd, pos)) return;
             if (TryStartSpell(pd, pos)) return;
+            if (TryStartBarb(pos)) return;
             if (TryStartSuperDash(pd, pos, hp)) return;
             if (TryAbilities(pd, dir, goalX, goalY, target != null)) return;
 
@@ -881,6 +1032,7 @@ namespace CompanionMod
             {
                 float speed = CurrentRunSpeed(pd);
                 if (target == null && (following || navActive) && Mathf.Abs(hp.x - pos.x) > CatchUpDistance) speed *= 1.25f;
+                if (retreat) speed *= 1.3f;
                 rb.velocity = new Vector2(dir * speed, rb.velocity.y);
 
                 // Obstacles: steps, walls, gaps and ledges above.
@@ -907,7 +1059,7 @@ namespace CompanionMod
                     {
                         Vector2 gapOrigin = new Vector2(b.center.x + dir * (b.extents.x + 0.8f), feetY + 0.2f);
                         bool groundAhead = Physics2D.Raycast(gapOrigin, Vector2.down, 2.5f, TerrainMask);
-                        if (!groundAhead && !navActive && hp.y > feetY - 2.0f) StartJump();
+                        if (!groundAhead && !navActive && !retreat && hp.y > feetY - 2.0f) StartJump();
                     }
 
                     float refX = target != null ? TargetBounds().center.x : hp.x;
@@ -929,6 +1081,12 @@ namespace CompanionMod
                     ignoreUntil = Time.time + 4f;
                     target = null;
                 }
+                else if (retreat)
+                {
+                    // Something is in the way of running: give up the retreat and fight.
+                    StopRetreat();
+                    noRetreatUntil = Time.time + 6f;
+                }
                 else
                 {
                     Teleport();
@@ -941,7 +1099,7 @@ namespace CompanionMod
             // Knight-style step-based jump.
             if (jumping)
             {
-                if (jumpStepCount <= jumpSteps)
+                if (jumpStepCount <= jumpStepLimit)
                 {
                     rb.velocity = new Vector2(rb.velocity.x, jumpSpeed);
                     jumpStepCount++;
@@ -975,6 +1133,271 @@ namespace CompanionMod
             }
 
             if (rb.velocity.y < -maxFall) rb.velocity = new Vector2(rb.velocity.x, -maxFall);
+        }
+
+        // Trail following. When the player jumped, double jumped, dashed or wall jumped on the way, the companion
+        // replays those moves at the same places instead of guessing how to get there. Plain walking is left to the
+        // ordinary follow. If the trail cannot be followed it stalls, the companion pauses it, and the route finder
+        // (or the teleport) takes over.
+        private bool UpdateTrail(PlayerData pd, Vector2 pos, Vector2 hp, ref float dir, ref float goalX, ref float goalY)
+        {
+            PlayerTrail trail = CompanionModMain.Trail;
+            if (trail == null || mode != Mode.Normal)
+            {
+                trailActive = false;
+                return false;
+            }
+
+            if (trail.Epoch != trailEpoch)
+            {
+                trailEpoch = trail.Epoch;   // a new room, a teleport or a Crystal Heart dash: the old trail is gone
+                trailActive = false;
+            }
+
+            Bounds b = body.bounds;
+            Vector2 feet = new Vector2(b.center.x, b.min.y);
+
+            // Close to the player and on the same level: nothing to follow.
+            float arrive = FollowStop + Rank * RankSpacing;
+            if (Mathf.Abs(hp.x - feet.x) < arrive + 0.6f && Mathf.Abs(hp.y - pos.y) < 1.5f)
+            {
+                // With the player again: whatever the player did so far is done with. Without this the companion
+                // would walk back to an old jump and repeat it every time the player moved a little.
+                trailDone = trail.Latest;
+                trailActive = false;
+                return false;
+            }
+
+            float now = Time.time;
+            if (!trailActive)
+            {
+                if (now < trailBlockedUntil) return false;
+
+                // Pick the route up at the footprint nearest to the companion, but only moves the companion has not
+                // already been through (newer than trailDone) and that are still fresh.
+                int start = trail.Nearest(feet, grounded, TrailAttachScore);
+                if (start < 0) return false;
+                start = Mathf.Max(start, trailDone + 1);
+                if (!trail.HasEventFrom(start, now - TrailMaxAge)) return false;
+
+                trailActive = true;
+                trailSeq = start;
+                trailLastSeq = -1;
+                trailAdvanceTime = now;
+                trailBest = float.MaxValue;
+                if (now - trailLogTime > 2f)
+                {
+                    trailLogTime = now;
+                    CompanionModMain.Say("Companion " + (Slot + 1) + ": following the player's route.");
+                }
+            }
+
+            float half = b.extents.y;
+            float moveDir = 0f;
+            float aimY = pos.y;
+            Vector2 aim = feet;
+            TrailPoint p;
+            int guard = 0;
+            while (true)
+            {
+                if (!trail.TryGet(trailSeq, out p))
+                {
+                    trailDone = trail.Latest;   // the end of the route, or the part we were on has been forgotten
+                    trailActive = false;
+                    return false;
+                }
+                bool used = TrailStep(pd, trail, p, feet, half, ref moveDir, ref aimY, out aim);
+                if (!used || ++guard >= 6) break;
+            }
+
+            // Not getting anywhere for a while: give the route up for now.
+            float dist = Vector2.Distance(feet, aim);
+            if (trailSeq != trailLastSeq)
+            {
+                trailLastSeq = trailSeq;
+                trailBest = dist;
+                trailAdvanceTime = now;
+            }
+            else if (dist < trailBest - 0.5f)
+            {
+                trailBest = dist;
+                trailAdvanceTime = now;
+            }
+            else if (now - trailAdvanceTime > TrailStall)
+            {
+                CompanionModMain.Say("Companion " + (Slot + 1) + ": stuck on the player's route; using route finding.");
+                trailDone = trail.Latest;   // forget this route: route finding takes over, new moves start fresh
+                trailActive = false;
+                trailBlockedUntil = now + TrailGiveUpPause;
+                return false;
+            }
+
+            dir = moveDir;
+            goalX = aim.x;
+            goalY = aimY;
+            navActive = true;   // the same guard the route finder uses: no automatic jumps while a route drives
+            return true;
+        }
+
+        private void TrailAdvance(int seq)
+        {
+            trailSeq = seq;
+            trailAdvanceTime = Time.time;
+        }
+
+        // One footprint of the trail. Returns true when the point has been dealt with (the next call looks at the
+        // one after it). Otherwise it says where to go (moveDir) and what height to aim for (aimY).
+        private bool TrailStep(PlayerData pd, PlayerTrail trail, TrailPoint p, Vector2 feet, float half,
+                               ref float moveDir, ref float aimY, out Vector2 aim)
+        {
+            aim = p.Feet;
+            aimY = p.Feet.y + half;
+            float dx = p.Feet.x - feet.x;
+            float dy = p.Feet.y - feet.y;
+            float toward = Mathf.Abs(dx) > 0.3f ? Mathf.Sign(dx) : 0f;
+            float waited = Time.time - trailAdvanceTime;
+
+            switch (p.Kind)
+            {
+                case TrailKind.Ground:
+                {
+                    // Walk along the player's footprints to the end of this stretch of ground.
+                    TrailPoint end = p;
+                    for (int k = 1; k <= TrailRunAhead; k++)
+                    {
+                        TrailPoint n;
+                        if (!trail.TryGet(p.Seq + k, out n) || n.Kind != TrailKind.Ground) break;
+                        if (Mathf.Abs(n.Feet.y - end.Feet.y) > 0.9f) break;
+                        end = n;
+                    }
+                    aim = end.Feet;
+                    aimY = end.Feet.y + half;
+                    float edx = end.Feet.x - feet.x;
+                    if (grounded && Mathf.Abs(edx) < 0.4f && Mathf.Abs(end.Feet.y - feet.y) < 0.9f)
+                    {
+                        TrailAdvance(end.Seq + 1);
+                        return true;
+                    }
+                    moveDir = Mathf.Abs(edx) > 0.25f ? Mathf.Sign(edx) : 0f;
+                    return false;
+                }
+
+                case TrailKind.Jump:
+                {
+                    if (!grounded)
+                    {
+                        TrailAdvance(p.Seq + 1);   // already in the air: the take-off is behind us
+                        return true;
+                    }
+                    if (Mathf.Abs(dx) > 0.3f || Mathf.Abs(dy) > 1.2f)
+                    {
+                        moveDir = toward;          // walk to the take-off point first
+                        return false;
+                    }
+
+                    pendingJumpSteps = p.Steps;
+                    StartJump();
+                    moveDir = p.Dir;
+                    TrailPoint after;
+                    if (trail.TryGet(p.Seq + 1, out after))
+                        moveDir = Mathf.Abs(after.Feet.x - p.Feet.x) > 0.25f ? Mathf.Sign(after.Feet.x - p.Feet.x) : 0f;
+                    TrailAdvance(p.Seq + 1);
+                    return true;
+                }
+
+                case TrailKind.Air:
+                {
+                    // Steer along the arc. The points are only a guide, so they are given up quickly.
+                    moveDir = toward;
+                    bool near = Vector2.Distance(feet, p.Feet) < 1.0f;
+                    if (near || waited > 0.35f || (grounded && waited > 0.15f))
+                    {
+                        TrailAdvance(p.Seq + 1);
+                        return true;
+                    }
+                    return false;
+                }
+
+                case TrailKind.DoubleJump:
+                {
+                    if (!HasDouble(pd) || grounded || doubleJumped || waited > 1.0f)
+                    {
+                        TrailAdvance(p.Seq + 1);
+                        return true;
+                    }
+                    moveDir = toward;
+                    if (!doubleJumping && !jumping && feet.y <= p.Feet.y + 0.3f && rb.velocity.y < 2f &&
+                        Time.time - lastJumpTime > 0.15f)
+                    {
+                        StartDoubleJump();
+                        TrailAdvance(p.Seq + 1);
+                        return true;
+                    }
+                    return false;
+                }
+
+                case TrailKind.Dash:
+                {
+                    if (!HasDash(pd) || waited > 1.5f)
+                    {
+                        TrailAdvance(p.Seq + 1);
+                        return true;
+                    }
+                    if (Mathf.Abs(dx) > 0.6f)
+                    {
+                        moveDir = toward;
+                        return false;
+                    }
+                    if (Time.time >= nextDashTime && (grounded || !airDashed) && DashPathClear(body.bounds, p.Dir))
+                    {
+                        StartDash(p.Dir, p.Shadow && HasShadow(pd) && Time.time >= nextShadowTime, false);
+                        TrailAdvance(p.Seq + 1);
+                        return true;
+                    }
+                    return false;   // waiting for the dash to be ready
+                }
+
+                case TrailKind.WallSlide:
+                {
+                    if (!HasWall(pd) || waited > 2.5f || (grounded && waited > 0.4f))
+                    {
+                        TrailAdvance(p.Seq + 1);
+                        return true;
+                    }
+                    moveDir = p.Dir;   // lean into the wall so the cling starts when it is touched
+                    if (wallSliding)
+                    {
+                        // Slide down the wall until the height the player had reached at this point.
+                        if (feet.y <= p.Feet.y + 0.3f)
+                        {
+                            TrailAdvance(p.Seq + 1);
+                            return true;
+                        }
+                        aimY = feet.y + half;   // no reason to leave or jump while sliding down
+                    }
+                    return false;
+                }
+
+                case TrailKind.WallJump:
+                {
+                    if (!HasWall(pd) || wallLocked || waited > 1.5f || (grounded && waited > 0.3f))
+                    {
+                        TrailAdvance(p.Seq + 1);
+                        return true;
+                    }
+                    moveDir = p.Dir;
+                    if (wallSliding)
+                    {
+                        // Cling until the height the player kicked off from, then jump (a goal well above the
+                        // companion is what makes the wall-slide code jump).
+                        aimY = feet.y <= p.Feet.y + 0.3f ? feet.y + half + 2f : feet.y + half;
+                    }
+                    return false;
+                }
+            }
+
+            TrailAdvance(p.Seq + 1);
+            return true;
         }
 
         // Route finding. Used only while following the player (no enemy): when the player stands on a different
@@ -1043,7 +1466,7 @@ namespace CompanionMod
                 navStallTimer += dt;
                 if (navStallTimer > NavStallStep)
                 {
-                    CompanionModMain.Say("Nav: stuck on step " + navIndex + " of " + navPath.Count + "; teleporting.");
+                    CompanionModMain.Say("Companion " + (Slot + 1) + " nav: stuck on step " + navIndex + " of " + navPath.Count + "; teleporting.");
                     navPath = null;
                     navStallTimer = 0f;
                     navTeleportNow = true;
@@ -1057,7 +1480,48 @@ namespace CompanionMod
             float dxw = wp.Feet.x - feet.x;
             float move = 0f;
 
-            if (!grounded)
+            if (wp.Edge == NavEdge.Crystal)
+            {
+                // Crystal Heart across a gap: walk to the ledge, then fly toward the far side.
+                if (grounded && Mathf.Abs(feet.y - wp.From.y) < 0.7f)
+                {
+                    float toLedge = wp.From.x - feet.x;
+                    if (Mathf.Abs(toLedge) > 0.4f)
+                    {
+                        move = Mathf.Sign(toLedge);
+                    }
+                    else
+                    {
+                        float flight = wp.Feet.x >= wp.From.x ? 1f : -1f;
+                        if (sdOk && HasSuper(pd) && Time.time >= nextSdTime &&
+                            SdPathClear(body.bounds, flight, Mathf.Abs(wp.Feet.x - feet.x)))
+                        {
+                            StartSuperDash(flight, wp.Feet.x - flight * CrystalStopShort, false);
+                            dir = 0f;
+                            navActive = true;
+                            return true;
+                        }
+                        // Not ready yet: wait on the ledge.
+                    }
+                }
+                else
+                {
+                    move = Mathf.Abs(dxw) > 0.2f ? Mathf.Sign(dxw) : 0f;
+                }
+            }
+            else if (wp.Edge == NavEdge.Climb)
+            {
+                // Up a wall by wall jumping. Lean into the wall: the ordinary jump and wall-slide code does the rest
+                // while the goal stays high above, and the ledge on top is where the climb ends.
+                goalY = wp.Feet.y + 3f;
+                move = dxw != 0f ? Mathf.Sign(dxw) : 0f;
+                if (grounded && Mathf.Abs(feet.y - wp.From.y) < 0.7f)
+                {
+                    float toBase = wp.From.x - feet.x;
+                    if (Mathf.Abs(toBase) > 0.35f && Mathf.Sign(toBase) != move) move = Mathf.Sign(toBase);
+                }
+            }
+            else if (!grounded)
             {
                 // In the air: steer toward the step, but climb first when the step is a ledge above.
                 move = Mathf.Abs(dxw) > 0.25f ? Mathf.Sign(dxw) : 0f;
@@ -1099,11 +1563,19 @@ namespace CompanionMod
             float ddx = Mathf.Abs(step.Feet.x - feet.x);
             float ddy = Mathf.Abs(step.Feet.y - feet.y);
             if (step.Edge == NavEdge.Walk) return ddx < 0.35f && ddy < 0.9f;
+            if (step.Edge == NavEdge.Crystal) return grounded && ddx < 1.5f && ddy < 0.7f;   // the dash stops a little off
             return grounded && ddx < 0.6f && ddy < 0.7f;
         }
 
         private void PlanPath(Vector2 pos, Vector2 hp)
         {
+            // Planning is the heavy part: one companion per frame. Try again very soon when it is not our turn.
+            if (!CompanionModMain.ClaimPlan())
+            {
+                navNextPlan = Time.time + 0.05f;
+                return;
+            }
+
             navNextPlan = Time.time + NavReplanInterval;
             navPath = null;
             navIndex = 0;
@@ -1114,7 +1586,8 @@ namespace CompanionMod
             PlayerData pd = PlayerData.instance;
             Bounds b = body.bounds;
             nav.Configure(b.size, CurrentRunSpeed(pd), jumpSpeed, jumpSteps, gravity,
-                          pd.hasDoubleJump, doubleJumpSteps, pd.hasDash, dashSpeed * dashTime);
+                          HasDouble(pd), doubleJumpSteps, HasDash(pd), dashSpeed * dashTime,
+                          HasWall(pd), false);   // no Crystal Heart routes: during exploration it is only used when the player uses it
 
             BoxCollider2D heroBox = hero.GetComponent<BoxCollider2D>();
             float heroFeet = heroBox != null ? heroBox.bounds.min.y : hp.y - 0.8f;
@@ -1128,7 +1601,7 @@ namespace CompanionMod
                 if (log)
                 {
                     navLogTime = Time.time;
-                    CompanionModMain.Say("Nav: " + nav.LastFailure + " (jump height " + nav.JumpHeight.ToString("0.0") +
+                    CompanionModMain.Say("Companion " + (Slot + 1) + " nav: " + nav.LastFailure + " (jump height " + nav.JumpHeight.ToString("0.0") +
                                          ", double " + nav.DoubleJumpExtra.ToString("0.0") + ").");
                 }
                 return;
@@ -1139,14 +1612,17 @@ namespace CompanionMod
             if (log)
             {
                 navLogTime = Time.time;
-                int jumps = 0, drops = 0;
+                int jumps = 0, drops = 0, climbs = 0, flights = 0;
                 foreach (NavStep st in path)
                 {
                     if (st.Edge == NavEdge.Jump) jumps++;
                     else if (st.Edge == NavEdge.Drop) drops++;
+                    else if (st.Edge == NavEdge.Climb) climbs++;
+                    else if (st.Edge == NavEdge.Crystal) flights++;
                 }
-                CompanionModMain.Say("Nav: route to the player, " + path.Count + " steps (" + jumps + " jumps, " + drops +
-                                     " drops; jump height " + nav.JumpHeight.ToString("0.0") + ").");
+                CompanionModMain.Say("Companion " + (Slot + 1) + " nav: route to the player, " + path.Count + " steps (" + jumps +
+                                     " jumps, " + drops + " drops, " + climbs + " wall climbs, " + flights +
+                                     " Crystal Heart flights; jump height " + nav.JumpHeight.ToString("0.0") + ").");
             }
         }
 
@@ -1182,9 +1658,9 @@ namespace CompanionMod
             float gapX = Mathf.Max(0f, Mathf.Abs(dx) - tb.extents.x);
             float gapY = Mathf.Max(0f, Mathf.Abs(tb.center.y - pos.y) - tb.extents.y);
 
-            bool canCyclone = pd.hasCyclone && cycloneObj != null &&
+            bool canCyclone = HasCyclone(pd) && cycloneObj != null &&
                               gapX < CycloneReachX && gapY < CycloneReachY;
-            bool canGreat = pd.hasDashSlash && greatObj != null &&
+            bool canGreat = HasGreat(pd) && greatObj != null &&
                             gapX < GreatReachX && gapY < GreatReachY;
             if (!canCyclone && !canGreat) return false;
 
@@ -1208,7 +1684,7 @@ namespace CompanionMod
             artEnd = Time.time + chargeTime;
             rb.velocity = new Vector2(0f, rb.velocity.y);
             StopFootsteps();
-            anim.Play("NA Charge");
+            PlayAnim("NA Charge");
         }
 
         private void StepArt()
@@ -1260,14 +1736,14 @@ namespace CompanionMod
                 artEnd = Time.time + ClipSeconds("NA Big Slash", 0.4f);
                 ActivateArtObject(greatObj, greatPos, greatScale, true, facingRight ? 0f : 180f);
                 PlayOnce(greatClip);
-                anim.Play("NA Big Slash");
+                PlayAnim("NA Big Slash");
             }
             else
             {
                 art = Art.CycloneStart;
                 artEnd = Time.time + ClipSeconds("NA Cyclone Start", 0.1f);
                 rb.velocity = new Vector2(0f, Mathf.Max(rb.velocity.y, CycloneHoverFloor));
-                anim.Play("NA Cyclone Start");
+                PlayAnim("NA Cyclone Start");
             }
         }
 
@@ -1278,8 +1754,9 @@ namespace CompanionMod
             artEnd = Time.time + 0.45f;
             nextExtend = Time.time + 0.25f;
             ActivateArtObject(cycloneObj, cyclonePos, cycloneScale, false, 0f);
-            PlayOnce(cycloneClip);
-            anim.Play("NA Cyclone");
+            if (!IsHornet) PlayOnce(cycloneClip);
+            PlayAnim("NA Cyclone");
+            if (IsHornet) HornetOnSphere();
         }
 
         private void StepCyclone()
@@ -1306,10 +1783,11 @@ namespace CompanionMod
 
         private void EndCycloneSpin()
         {
+            StopFollowFx();
             SendCycloneEnd();
             art = Art.CycloneEnd;
             artEnd = Time.time + ClipSeconds("NA Cyclone End", 0.1f);
-            anim.Play("NA Cyclone End");
+            PlayAnim("NA Cyclone End");
         }
 
         private void SendCycloneEnd()
@@ -1329,7 +1807,8 @@ namespace CompanionMod
             artDashEnd = Time.time + 0.1f;
             artEnd = Time.time + ClipSeconds("NA Dash Slash", 0.25f);
             ActivateArtObject(dashSlashObj, dashSlashPos, dashSlashScale, true, facingRight ? 0f : 180f);
-            anim.Play("NA Dash Slash");
+            PlayAnim("NA Dash Slash");
+            if (IsHornet) HornetOnDashSlash();
         }
 
         private void EndArt()
@@ -1343,6 +1822,7 @@ namespace CompanionMod
         private void CancelArt()
         {
             if (art == Art.None && mode != Mode.Art) return;
+            StopFollowFx();
 
             if (art == Art.CycloneStart || art == Art.CycloneSpin || art == Art.CycloneEnd)
                 SendCycloneEnd();
@@ -1389,10 +1869,11 @@ namespace CompanionMod
 
         private float ClipSeconds(string clipName, float fallback)
         {
-            tk2dSpriteAnimationClip clip = anim.GetClipByName(clipName);
-            return clip != null && clip.fps > 0f && clip.frames != null
+            tk2dSpriteAnimationClip clip = FindClip(clipName);
+            float seconds = clip != null && clip.fps > 0f && clip.frames != null
                 ? (float)clip.frames.Length / clip.fps
                 : fallback;
+            return HornetClipSeconds(seconds, fallback);
         }
 
         // Spell casting. Levels come from the save: fireballLevel, quakeLevel, screamLevel (0 = locked).
@@ -1413,13 +1894,13 @@ namespace CompanionMod
             SpellOptions.Clear();
 
             // Vengeful Spirit / Shade Soul: a clear shot from a distance.
-            if (fireballOk && pd.fireballLevel > 0 && now >= nextFireballTime &&
+            if (fireballOk && FireballLevel(pd) > 0 && now >= nextFireballTime &&
                 gapX > FireballMinGap && gapX < FireballMaxGap && gapY < FireballReachY &&
                 !Physics2D.Linecast(pos, tb.center, WallMask))
                 SpellOptions.Add(SpellKind.Fireball);
 
             // Desolate Dive / Descending Dark: a shockwave on landing, from the ground or diving at something below.
-            if (quakeOk && pd.quakeLevel > 0 && now >= nextQuakeTime)
+            if (quakeOk && QuakeLevel(pd) > 0 && now >= nextQuakeTime)
             {
                 bool groundShock = grounded && gapX < QuakeReachX && gapY < QuakeReachY;
                 bool diveDown = !grounded && dy < -1.0f && gapX < QuakeAirReachX &&
@@ -1428,7 +1909,7 @@ namespace CompanionMod
             }
 
             // Howling Wraiths / Abyss Shriek: enemies close by, level with or above the companion.
-            if (screamOk && pd.screamLevel > 0 && now >= nextScreamTime && grounded &&
+            if (screamOk && ScreamLevel(pd) > 0 && now >= nextScreamTime && grounded &&
                 gapX < ScreamReachX && dy > -ScreamReachDown && dy < ScreamReachUp)
                 SpellOptions.Add(SpellKind.Scream);
 
@@ -1458,36 +1939,38 @@ namespace CompanionMod
 
             if (kind == SpellKind.Fireball)
             {
-                bool lv2 = pd.fireballLevel >= 2 && fireballBlast2 != null && anim.GetClipByName("Fireball2 Cast") != null;
+                bool lv2 = FireballLevel(pd) >= 2 && fireballBlast2 != null && FindClip("Fireball2 Cast") != null;
                 spellLevel = lv2 ? 2 : 1;
                 nextFireballTime = Time.time + FireballCooldown;
-                anim.Play("Fireball Antic");
+                PlayAnim("Fireball Antic");
+                HornetSay("needle");
                 SetPhase(SpellPhase.Antic, ClipSeconds("Fireball Antic", 0.1f));
             }
             else if (kind == SpellKind.Quake)
             {
-                bool lv2 = pd.quakeLevel >= 2 && qSlam2 != null && qTrail2 != null && qPillar != null && qMega != null &&
-                           anim.GetClipByName("Quake Fall 2") != null && anim.GetClipByName("Quake Land 2") != null;
+                bool lv2 = QuakeLevel(pd) >= 2 && qSlam2 != null && qTrail2 != null && qPillar != null && qMega != null &&
+                           FindClip("Quake Fall 2") != null && FindClip("Quake Land 2") != null;
                 spellLevel = lv2 ? 2 : 1;
                 nextQuakeTime = Time.time + QuakeCooldown;
                 quakeRise = grounded ? QuakeGroundRise : 0f;
                 Restart(qCharge);
                 PlaySpellSound("hero_quake_spell_prepare");
-                anim.Play("Quake Antic");
+                PlayAnim("Quake Antic");
+                HornetSay("dive");
                 SetPhase(SpellPhase.Antic, ClipSeconds("Quake Antic", 0.25f));
             }
             else
             {
-                bool lv2 = pd.screamLevel >= 2 && scrHeads2 != null && anim.GetClipByName("Scream 2") != null &&
-                           anim.GetClipByName("Scream End 2") != null;
+                bool lv2 = ScreamLevel(pd) >= 2 && scrHeads2 != null && FindClip("Scream 2") != null &&
+                           FindClip("Scream End 2") != null;
                 spellLevel = lv2 ? 2 : 1;
                 nextScreamTime = Time.time + ScreamCooldown;
                 PlaySpellSound(lv2 ? "hero_void_scream_spell" : "hero_scream_spell");
-                anim.Play("Scream Start");
+                PlayAnim("Scream Start");
                 SetPhase(SpellPhase.Antic, ClipSeconds("Scream Start", 0.1f));
             }
 
-            CompanionModMain.Say("Companion casts " + kind + " (level " + spellLevel + ").");
+            CompanionModMain.Say("Companion " + (Slot + 1) + " casts " + kind + " (level " + spellLevel + ").");
         }
 
         private void SetPhase(SpellPhase phase, float duration)
@@ -1523,7 +2006,7 @@ namespace CompanionMod
                 if (now < spellPhaseEnd) return;
 
                 string clip = spellLevel == 2 ? "Fireball2 Cast" : "Fireball1 Cast";
-                anim.Play(clip);
+                PlayAnim(clip);
                 SpawnFireball();
                 PlaySpellSound("hero_fireball");
                 SetPhase(SpellPhase.Cast, ClipSeconds(clip, 0.3f));
@@ -1551,7 +2034,8 @@ namespace CompanionMod
                 Switch(qCharge, false);
                 Switch(qFallDamage, true);
                 Restart(lv2 ? qTrail2 : qTrail);
-                anim.Play(lv2 ? "Quake Fall 2" : "Quake Fall");
+                PlayAnim(lv2 ? "Quake Fall 2" : "Quake Fall");
+                if (IsHornet) StartFollowFx("Sphere Ball", "Sphere Ball", 0.8f);
                 SetPhase(SpellPhase.Fall, SpellTimeout);
                 return;
             }
@@ -1582,8 +2066,9 @@ namespace CompanionMod
                     Restart(qSlam);
                 }
 
+                if (IsHornet) HornetOnQuakeLand();
                 string clip = lv2 ? "Quake Land 2" : "Quake Land";
-                anim.Play(clip);
+                PlayAnim(clip);
                 SetPhase(SpellPhase.Land, ClipSeconds(clip, lv2 ? 0.7f : 0.75f));
                 return;
             }
@@ -1609,7 +2094,7 @@ namespace CompanionMod
                 case SpellPhase.Antic:
                     if (now < spellPhaseEnd) return;
                     Restart(lv2 ? scrHeads2 : scrHeads);
-                    anim.Play(lv2 ? "Scream 2" : "Scream");
+                    PlayAnim(lv2 ? "Scream 2" : "Scream");
                     SetPhase(SpellPhase.Cast, 0.3f);
                     return;
 
@@ -1621,7 +2106,7 @@ namespace CompanionMod
                 case SpellPhase.Hold:
                     if (now < spellPhaseEnd) return;
                     string endClip = lv2 ? "Scream End 2" : "Scream End";
-                    anim.Play(endClip);
+                    PlayAnim(endClip);
                     SetPhase(SpellPhase.End, ClipSeconds(endClip, 0.05f));
                     return;
 
@@ -1640,6 +2125,7 @@ namespace CompanionMod
         // everything = also switch off effects that would normally finish on their own (scene change, teleport).
         private void CancelSpell(bool everything)
         {
+            StopFollowFx();
             if (spellKind != SpellKind.None || mode == Mode.Spell)
             {
                 Switch(qCharge, false);
@@ -1685,6 +2171,7 @@ namespace CompanionMod
 
         private void PlaySpellSound(string clipName)
         {
+            if (IsHornet) return;   // the Knight's spell sounds; she has her own
             AudioClip clip;
             if (spellClips.TryGetValue(clipName, out clip)) PlayOnce(clip);
         }
@@ -1694,6 +2181,11 @@ namespace CompanionMod
         // passes through enemies and bursts on walls.
         private void SpawnFireball()
         {
+            if (IsHornet)
+            {
+                SpawnNeedle();
+                return;
+            }
             bool lv2 = spellLevel == 2;
             GameObject template = lv2 ? fireballBlast2 : fireballBlast1;
             if (template == null || qFallDamage == null) return;
@@ -1757,40 +2249,64 @@ namespace CompanionMod
                             lv2 ? "Ball Lv2" : "Ball", "Fireball Wall Impact", hit);
         }
 
-        // Crystal Heart (needs the Super Dash unlock in the save). Used to close a long gap to the player when
-        // nothing is in the way, or to rush a faraway enemy, damaging whatever it flies through.
+        // Crystal Heart (needs the Super Dash unlock in the save). While exploring a companion only uses it when the
+        // player does (it copies the dash). Against a boss it is used freely to rush in and damage it.
         private bool TryStartSuperDash(PlayerData pd, Vector2 pos, Vector2 hp)
         {
-            if (!sdOk || !pd.hasSuperDash || !grounded || attacking || wallSliding || wallLocked || bouncing)
+            PlayerTrail trail = CompanionModMain.Trail;
+            if (trail != null)
+            {
+                if (sdSeen < 0) sdSeen = trail.SdCount;   // dashes from before this companion existed do not count
+                else if (trail.SdCount != sdSeen)
+                {
+                    sdSeen = trail.SdCount;
+                    sdCopyPending = true;
+                }
+            }
+
+            if (!sdOk || !HasSuper(pd) || !grounded || attacking || wallSliding || wallLocked || bouncing)
                 return false;
             float now = Time.time;
-            if (now < nextSdTime || now < nextSdRoll) return false;
-            nextSdRoll = now + SdRollInterval;
-
             Bounds b = body.bounds;
-            float dir, stopX;
-            bool combat = TargetValid();
-            if (combat)
+
+            // Fighting: only a boss is worth a Crystal Heart.
+            if (TargetValid())
             {
+                sdCopyPending = false;
+                if (!bossMode) return false;
+                if (now < nextSdTime || now < nextSdRoll) return false;
+                nextSdRoll = now + SdRollInterval;
+
                 Bounds tb = TargetBounds();
-                float dx = tb.center.x - pos.x;
-                float gapX = Mathf.Max(0f, Mathf.Abs(dx) - tb.extents.x);
+                float tdx = tb.center.x - pos.x;
+                float gapX = Mathf.Max(0f, Mathf.Abs(tdx) - tb.extents.x);
                 float gapY = Mathf.Max(0f, Mathf.Abs(tb.center.y - pos.y) - tb.extents.y);
                 if (gapX < SdCombatMinGap || gapX > SdCombatMaxGap || gapY > 1.0f) return false;
                 if (Random.value > SdCombatChance) return false;
-                dir = dx >= 0f ? 1f : -1f;
-                stopX = tb.center.x + dir * SdOvershoot;
-            }
-            else
-            {
-                float dx = hp.x - pos.x;
-                if (!following || Mathf.Abs(dx) < SdCatchUpDistance || Mathf.Abs(hp.y - pos.y) > 1.5f) return false;
-                dir = dx >= 0f ? 1f : -1f;
-                stopX = hp.x - dir * 1.5f;
+                float cdir = tdx >= 0f ? 1f : -1f;
+                float cstop = tb.center.x + cdir * SdOvershoot;
+                if (!SdPathClear(b, cdir, Mathf.Abs(cstop - b.center.x))) return false;
+                sdCopy = false;
+                StartSuperDash(cdir, cstop, true);
+                return true;
             }
 
-            if (!SdPathClear(b, dir, Mathf.Abs(stopX - b.center.x))) return false;
-            StartSuperDash(dir, stopX, combat);
+            // Exploring: copy the player's Crystal Heart, in the same direction.
+            if (!sdCopyPending || trail == null) return false;
+            if (now - trail.SdTime > SdCopyWindow || now < nextSdTime)
+            {
+                if (now - trail.SdTime > SdCopyWindow) sdCopyPending = false;
+                return false;
+            }
+
+            float dir = trail.SdDir >= 0 ? 1f : -1f;
+            // Already past where the player started: flying on would only lead away from them.
+            if ((pos.x - trail.SdStartX) * dir > 3f) { sdCopyPending = false; return false; }
+            if (!SdPathClear(b, dir, 3f)) { sdCopyPending = false; return false; }
+
+            sdCopyPending = false;
+            sdCopy = true;
+            StartSuperDash(dir, pos.x + dir * SdMaxTime * SdSpeed, false);
             return true;
         }
 
@@ -1832,7 +2348,7 @@ namespace CompanionMod
             rb.velocity = new Vector2(0f, rb.velocity.y);
             StopFootsteps();
 
-            anim.Play("SD Charge Ground");
+            PlayAnim("SD Charge Ground");
             sdOriginX = body.bounds.center.x;
             sdNextCrystal = Time.time;
             sdCrystalScale = 0.5f;
@@ -1877,6 +2393,12 @@ namespace CompanionMod
                         return;
                     }
 
+                    if (sdCopy)
+                    {
+                        // Copying the player: stop where the player's flight ended.
+                        PlayerTrail pt = CompanionModMain.Trail;
+                        if (pt != null && !pt.SdActive) sdStopX = pt.SdEndX;
+                    }
                     bool passed = sdDir > 0f ? b.center.x >= sdStopX : b.center.x <= sdStopX;
                     if (passed || now - sdPhaseStart > SdMaxTime)
                     {
@@ -1985,7 +2507,7 @@ namespace CompanionMod
             rb.gravityScale = 0f;
             rb.position = rb.position + new Vector2(0f, 0.01f);
             rb.velocity = new Vector2(sdDir * SdSpeed, 0f);
-            anim.Play("SD Dash");
+            PlayAnim("SD Dash");
             SetSdDamage(true);
         }
 
@@ -1999,7 +2521,7 @@ namespace CompanionMod
             if (sdLoopSrc != null) sdLoopSrc.Stop();
             EndSdTrail();
             PlaySpellSound("hero_super_dash_impact_wall");
-            anim.Play("SD Hit Wall");
+            PlayAnim("SD Hit Wall");
         }
 
         private void BeginSdBrake()
@@ -2011,7 +2533,7 @@ namespace CompanionMod
             if (sdLoopSrc != null) sdLoopSrc.Stop();
             EndSdTrail();
             PlaySpellSound("hero_super_dash_air_brake");
-            anim.Play("SD Air Brake");
+            PlayAnim("SD Air Brake");
         }
 
         private void EndSuperDash()
@@ -2020,8 +2542,8 @@ namespace CompanionMod
             sdPhase = SdPhase.None;
             mode = Mode.Normal;
             rb.gravityScale = gravity;
-            nextSdTime = Time.time + (sdCombat ? SdCombatCooldown : SdCatchUpCooldown);
-            if (grounded) anim.Play("Dash To Idle");
+            nextSdTime = Time.time + (sdCombat ? SdCombatCooldown : (sdCopy ? 1f : SdCatchUpCooldown));
+            if (grounded) PlayAnim("Dash To Idle");
         }
 
         // Stops a Crystal Heart in progress (stagger during the charge, scene change, teleport).
@@ -2318,10 +2840,10 @@ namespace CompanionMod
             bool pitBelow = !Physics2D.Raycast(new Vector2(b.center.x, b.min.y), Vector2.down, 3.0f, TerrainMask);
 
             // Prefer clinging to a nearby slidable wall over spending the double jump.
-            bool wallToCling = pd.hasWalljump && dir != 0f && TouchingWall(dir > 0f ? 1 : -1);
+            bool wallToCling = HasWall(pd) && dir != 0f && TouchingWall(dir > 0f ? 1 : -1);
 
             // Double jump to reach an elevated goal or recover over a pit.
-            if (!grounded && pd.hasDoubleJump && !doubleJumped && !doubleJumping && !jumping && !attacking
+            if (!grounded && HasDouble(pd) && !doubleJumped && !doubleJumping && !jumping && !attacking
                 && !bouncing && !wallToCling && rb.velocity.y < 1f && Time.time - lastJumpTime > 0.15f)
             {
                 bool goalAbove = goalY > b.center.y + 1.2f && Mathf.Abs(toGoal) < 6f;
@@ -2330,15 +2852,15 @@ namespace CompanionMod
             }
 
             // Dash to close a gap, catch up, or cross a pit.
-            if (dir != 0f && !attacking && pd.hasDash && Time.time >= nextDashTime && (grounded || !airDashed))
+            if (dir != 0f && !attacking && HasDash(pd) && Time.time >= nextDashTime && (grounded || !airDashed))
             {
                 bool far = Mathf.Abs(toGoal) > (hasTarget ? DashInGap : CatchUpDistance);
                 bool airGap = !grounded && rb.velocity.y < 0f && pitBelow && Mathf.Abs(toGoal) > 3f;
                 if ((far || airGap) && DashPathClear(b, dir))
                 {
-                    bool withDashSlash = hasTarget && far && pd.hasUpwardSlash && dashSlashObj != null
+                    bool withDashSlash = hasTarget && far && HasDashSlash(pd) && dashSlashObj != null
                                          && Time.time >= nextArtTime;
-                    StartDash(dir, pd.hasShadowDash && Time.time >= nextShadowTime, withDashSlash);
+                    StartDash(dir, HasShadow(pd) && Time.time >= nextShadowTime, withDashSlash);
                     return true;
                 }
             }
@@ -2377,15 +2899,16 @@ namespace CompanionMod
             rb.velocity = new Vector2(dashDir * dashSpeed, 0f);
 
             StopFootsteps();
-            if (sDash != null) sDash.Play();
+            if (sDash != null && !IsHornet) sDash.Play();
+            if (IsHornet) HornetOnDash();
             if (shadow)
             {
                 PlayOnce(shadowDashClip);
-                anim.Play("Shadow Dash");
+                PlayAnim("Shadow Dash");
             }
             else
             {
-                anim.Play("Dash");
+                PlayAnim("Dash");
             }
         }
 
@@ -2410,7 +2933,7 @@ namespace CompanionMod
                 }
             }
 
-            if (grounded) anim.Play("Dash To Idle");
+            if (grounded) PlayAnim("Dash To Idle");
         }
 
         private void StartDoubleJump()
@@ -2420,7 +2943,7 @@ namespace CompanionMod
             doubleJumpStepCount = 0;
             jumping = false;
             PlayOnce(doubleJumpClip);
-            anim.Play("Double Jump");
+            PlayAnim("Double Jump");
         }
 
         private void PlayOnce(AudioClip clip)
@@ -2458,7 +2981,7 @@ namespace CompanionMod
         // Returns true while clinging (velocity has already been set for this step).
         private bool UpdateWallSlide(PlayerData pd, float dir, float goalY, Vector2 pos)
         {
-            if (!pd.hasWalljump)
+            if (!HasWall(pd))
             {
                 if (wallSliding) EndWallSlide();
                 return false;
@@ -2471,7 +2994,6 @@ namespace CompanionMod
                 bool leave = grounded
                              || !TouchingWall(wallSide)
                              || wallUnstick >= wallSticky
-                             || goalY < pos.y - 0.6f
                              || Time.time - wallSlideStart > MaxWallSlideTime;
                 if (leave)
                 {
@@ -2517,7 +3039,7 @@ namespace CompanionMod
             rb.velocity = new Vector2(0f, Mathf.Max(rb.velocity.y, wallSlideFloor));
             StopFootsteps();
             if (sWallslide != null) sWallslide.Play();
-            anim.Play("Wall Slide");
+            PlayAnim("Wall Slide");
         }
 
         private void EndWallSlide()
@@ -2542,12 +3064,13 @@ namespace CompanionMod
 
             jumping = true;
             jumpStepCount = 0;
+            jumpStepLimit = jumpSteps;
             lastJumpTime = Time.time;
             grounded = false;
 
             rb.velocity = new Vector2(wallJumpDir * currentWalljumpSpeed, jumpSpeed);
             if (sWalljump != null) sWalljump.Play();
-            anim.Play("Walljump");
+            PlayAnim("Walljump");
         }
 
         private void ResetWallState()
@@ -2578,17 +3101,22 @@ namespace CompanionMod
             bouncing = false;
             ResetWallState();
             if (sLanding != null) sLanding.Play();
-            if (!attacking && mode == Mode.Normal) anim.Play("Land");
+            if (!attacking && mode == Mode.Normal) PlayAnim("Land");
         }
 
         private void StartJump()
         {
             if (!grounded || jumping) return;
+            // A trail jump may ask for a shorter jump, like a hop the player made.
+            jumpStepLimit = pendingJumpSteps > 0 ? Mathf.Clamp(pendingJumpSteps, 2, jumpSteps) : jumpSteps;
+            pendingJumpSteps = 0;
             jumping = true;
             jumpStepCount = 0;
             lastJumpTime = Time.time;
             grounded = false;
-            if (sJump != null)
+            if (IsHornet) HornetSfx("Jump");
+            HornetSay("jump");
+            if (sJump != null && !IsHornet)
             {
                 sJump.pitch = Random.Range(0.9f, 1.1f);
                 sJump.Play();
@@ -2650,7 +3178,7 @@ namespace CompanionMod
             {
                 if (hm == null || hm.isDead || !hm.gameObject.activeInHierarchy) continue;
 
-                bool boss = hm.hp >= BossHealth;
+                bool boss = BossReason(hm) != null;
                 Collider2D c = BestCollider(hm, boss);
                 if (c == null)
                 {
@@ -2674,9 +3202,11 @@ namespace CompanionMod
                 {
                     if (c == ignored && Time.time < ignoreUntil) continue;
                     if (Vector2.Distance(center, hp) > AggroRadius || dist > ChaseLeash) continue;
-                    if (dist < normalDist)
+                    // Companions spread out: an enemy another companion is already fighting counts as further away.
+                    float score = dist + 5f * CompanionModMain.CountTargeting(hm, this);
+                    if (score < normalDist)
                     {
-                        normalDist = dist;
+                        normalDist = score;
                         bestNormal = c;
                         normalHm = hm;
                     }
@@ -2685,6 +3215,50 @@ namespace CompanionMod
 
             if (bestBoss != null) SetTarget(bestBoss, bossHm, true);
             else if (target == null && bestNormal != null) SetTarget(bestNormal, normalHm, false);
+        }
+
+        // Why this enemy counts as a boss, or null when it does not. Logged once per enemy, so the log shows what was
+        // decided (and which tough enemies were treated as ordinary).
+        private static string BossReason(HealthManager hm)
+        {
+            int id = hm.GetInstanceID();
+            int max;
+            if (!seenMaxHp.TryGetValue(id, out max) || hm.hp > max)
+            {
+                max = hm.hp;
+                if (seenMaxHp.Count > 4000) seenMaxHp.Clear();
+                seenMaxHp[id] = max;
+            }
+
+            string scene = GameManager.instance != null ? GameManager.instance.sceneName : "";
+            string reason = null;
+            if (max >= BossHealth)
+            {
+                reason = "health " + max;
+            }
+            else if (max >= BossMinHealth)
+            {
+                if (scene.StartsWith("GG_")) reason = "Godhome arena";
+                else
+                {
+                    string names = (hm.name + " " + hm.transform.root.name).ToLowerInvariant();
+                    foreach (string hint in BossNames)
+                    {
+                        if (names.Contains(hint))
+                        {
+                            reason = "name contains '" + hint + "'";
+                            break;
+                        }
+                    }
+                }
+            }
+            if (reason == null && max >= 40 && scene.IndexOf("boss", System.StringComparison.OrdinalIgnoreCase) >= 0)
+                reason = "boss room";
+
+            if (max >= BossMinHealth && loggedClass.Add(id))
+                CompanionModMain.Say("Enemy '" + hm.name + "' (hp " + hm.hp + ", most seen " + max + ", scene " + scene + "): " +
+                                     (reason != null ? "boss (" + reason + ")" : "ordinary enemy"));
+            return reason;
         }
 
         // The collider the nail would hit: Enemies layer and solid first. Triggers only count for bosses, since
@@ -2720,15 +3294,15 @@ namespace CompanionMod
             targetHm = hm;
             bossMode = boss;
             if (changed)
-                CompanionModMain.Say("Companion target: " + hm.name + " (layer " + c.gameObject.layer + ", hp " + hm.hp +
+                CompanionModMain.Say("Companion " + (Slot + 1) + " target: " + hm.name + " (layer " + c.gameObject.layer + ", hp " + hm.hp +
                                      (boss ? ", BOSS" : "") + (c.isTrigger ? ", trigger collider" : "") + ")");
         }
 
         private void LogUnusable(HealthManager hm, string why, Vector2 hp)
         {
-            if (hm.hp < BossHealth || Vector2.Distance(hm.transform.position, hp) > 40f) return;
+            if (hm.hp < BossMinHealth || Vector2.Distance(hm.transform.position, hp) > 40f) return;
             if (loggedUnusable.Add(hm.GetInstanceID()))
-                CompanionModMain.Say("Companion cannot target " + hm.name + " (hp " + hm.hp + "): " + why + ".");
+                CompanionModMain.Say("Companion " + (Slot + 1) + " cannot target " + hm.name + " (hp " + hm.hp + "): " + why + ".");
         }
 
         // Attacking.
@@ -2770,12 +3344,14 @@ namespace CompanionMod
                 var directionVariable = fsm.FsmVariables.FindFsmFloat("direction");
                 var damageVariable = fsm.FsmVariables.FindFsmInt("damageDealt");
                 if (directionVariable != null) directionVariable.Value = direction;
-                if (damageVariable != null) damageVariable.Value = PlayerData.instance.nailDamage;
+                if (damageVariable != null)
+                    damageVariable.Value = PlayerData.instance.nailDamage * (Time.time < riposteUntil ? 2 : 1);   // a riposte after a parry hits twice as hard
             }
 
             s.StartSlash();
             if (SlashAngleField != null) SlashAngleField.SetValue(s, 45f);
-            anim.Play(clip);
+            PlayAnim(clip);
+            if (IsHornet) HornetOnSlash(kind);
         }
 
         private void CancelCurrentAttack()
@@ -2785,28 +3361,37 @@ namespace CompanionMod
         }
 
         // Stagger.
-        public void Stagger(bool attackerOnRight)
+        // Returns true when the hit landed (it was not ignored), so a mortal companion can lose a mask.
+        public bool Stagger(bool attackerOnRight)
         {
-            if (waitingForHero || Time.time < invulUntil) return;
+            if (waitingForHero || dead || Time.time < invulUntil || Time.time < parryGraceUntil) return false;
+            if (Guarding)
+            {
+                OnParried(attackerOnRight);   // the guard is up: nothing happens to the companion
+                return false;
+            }
             if (mode == Mode.Dashing)
             {
-                if (dashShadow) return;
+                if (dashShadow) return false;
             }
             else if (mode == Mode.Spell)
             {
                 // Like the Knight, the dive cannot be interrupted.
-                if (spellKind == SpellKind.Quake) return;
+                if (spellKind == SpellKind.Quake) return false;
             }
             else if (mode == Mode.SuperDash)
             {
                 // Only the charge can be interrupted. Once the companion is flying it plows through enemies.
-                if (sdPhase != SdPhase.Charge) return;
+                if (sdPhase != SdPhase.Charge) return false;
             }
-            else if (mode != Mode.Normal && mode != Mode.Art)
+            else if (mode != Mode.Normal && mode != Mode.Art && mode != Mode.Heal && mode != Mode.Parry && mode != Mode.Barb)
             {
-                return;
+                return false;
             }
 
+            CancelHeal();
+            parryInWindow = false;
+            barbPhase = BarbPhase.None;
             CancelCurrentAttack();
             CancelArt();
             CancelSpell(false);
@@ -2828,8 +3413,10 @@ namespace CompanionMod
             rb.gravityScale = 0f;
             invulUntil = Time.time + freezeTime + invulTime;
 
-            if (sTakeHit != null) sTakeHit.Play();
-            anim.Play("Stun");
+            if (sTakeHit != null && !IsHornet) sTakeHit.Play();
+            HornetSay("hurt");
+            PlayAnim("Stun");
+            return true;
         }
 
         // Visuals.
@@ -2844,6 +3431,7 @@ namespace CompanionMod
 
         private void UpdateAnimation()
         {
+            if (mode == Mode.Heal || mode == Mode.Parry || mode == Mode.Barb) { StopFootsteps(); return; }
             if (mode == Mode.Frozen) { PlayClip("Stun"); StopFootsteps(); return; }
             if (mode == Mode.Recoiling) { PlayClip("Recoil"); StopFootsteps(); return; }
             if (mode == Mode.Dashing) { StopFootsteps(); return; }
@@ -2856,8 +3444,8 @@ namespace CompanionMod
             if (!grounded)
             {
                 StopFootsteps();
-                if (!anim.IsPlaying("Airborne") && !anim.IsPlaying("Double Jump") && !anim.IsPlaying("Dash To Idle"))
-                    anim.PlayFromFrame("Airborne", rb.velocity.y > 0f ? 0 : 5);
+                if (!IsAnim("Airborne") && !IsAnim("Double Jump") && !IsAnim("Dash To Idle"))
+                    PlayAnimFrom("Airborne", rb.velocity.y > 0f ? 0 : 5);
                 return;
             }
 
@@ -2865,13 +3453,13 @@ namespace CompanionMod
             {
                 if (turnPending)
                 {
-                    anim.Play("Turn");
+                    PlayAnim("Turn");
                     turnPending = false;
                 }
                 else
                 {
                     string moveClip = IsWalkZone() ? "Walk" : "Run";
-                    if (!anim.IsPlaying("Turn") && !anim.IsPlaying(moveClip)) anim.Play(moveClip);
+                    if (!IsAnim("Turn") && !IsAnim(moveClip)) PlayAnim(moveClip);
                 }
 
                 AudioSource steps = IsWalkZone() && sFootstepsWalk != null ? sFootstepsWalk : sFootsteps;
@@ -2882,25 +3470,25 @@ namespace CompanionMod
             {
                 turnPending = false;
                 StopFootsteps();
-                if (anim.IsPlaying("Run")) anim.Play("Run To Idle");
-                else if (!anim.IsPlaying("Idle") && !anim.IsPlaying("Land") &&
-                         !anim.IsPlaying("Run To Idle") && !anim.IsPlaying("Dash To Idle"))
-                    anim.Play("Idle");
+                if (IsAnim("Run")) PlayAnim("Run To Idle");
+                else if (!IsAnim("Idle") && !IsAnim("Land") &&
+                         !IsAnim("Run To Idle") && !IsAnim("Dash To Idle"))
+                    PlayAnim("Idle");
             }
         }
 
         private void OnAnimCompleted(tk2dSpriteAnimator a, tk2dSpriteAnimationClip clip)
         {
             if (mode != Mode.Normal || attacking) return;
-            if (clip.name == "Land" || clip.name == "Run To Idle" || clip.name == "Dash To Idle")
-                anim.Play("Idle");
-            else if ((clip.name == "Double Jump" || clip.name == "Walljump") && !grounded && !wallSliding)
-                anim.PlayFromFrame("Airborne", 3);
+            if (ClipIs(clip, "Land") || ClipIs(clip, "Run To Idle") || ClipIs(clip, "Dash To Idle"))
+                PlayAnim("Idle");
+            else if ((ClipIs(clip, "Double Jump") || ClipIs(clip, "Walljump")) && !grounded && !wallSliding)
+                PlayAnimFrom("Airborne", 3);
         }
 
         private void PlayClip(string clipName)
         {
-            if (!anim.IsPlaying(clipName)) anim.Play(clipName);
+            if (!IsAnim(clipName)) PlayAnim(clipName);
         }
 
         private void StopFootsteps()

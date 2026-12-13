@@ -10,7 +10,23 @@ namespace CompanionMod
         // Menu choices (Options > Mods > CompanionMod). The saved value is the index into these lists.
         internal static readonly int[] DamagePercents = { 25, 50, 75, 100, 150, 200, 300 };
         internal static readonly int[] HealthPercents = { 100, 150, 200, 300, 500 };
-        private static readonly string[] SpeedChoices = { "Match player", "Always base speed" };
+        private static readonly string[] SpeedChoices = { "Match player", "Base speed" };
+        private static readonly string[] HealthChoices = { "Immortal", "Mortal" };
+        private static readonly string[] ParryChoices = { "Off", "Rare", "Normal", "Often" };
+        private static readonly float[] ParryFactors = { 0f, 0.5f, 1f, 1.8f };
+
+        // How often companions try to parry, as a multiplier of the normal chance (0 = never).
+        internal static float ParryFactor
+        {
+            get { return ParryFactors[Mathf.Clamp(Cfg.Parry, 0, ParryFactors.Length - 1)]; }
+        }
+
+        // What a party slot can hold. The saved value is the index (0 = empty slot).
+        internal static readonly string[] SlotChoices = { "Off", "Knight clone", "Hornet" };
+
+        // Hollow Knight's Hornet (the Godhome copy), preloaded at start-up. The Hornet companion wears her sprites.
+        internal static GameObject HornetPrefab;
+        public const int MaxSlots = 4;
 
         internal static CompanionSettings Cfg = new CompanionSettings();
         private static readonly Dictionary<int, float> DamageCarry = new Dictionary<int, float>();
@@ -19,12 +35,20 @@ namespace CompanionMod
         public const int SlashLayer = 6;   // companion slashes: collide with enemies only
 
         internal static CompanionModMain Instance;
-        internal static CompanionController Companion;
         internal static bool CompanionHitActive;
+
+        // The companions that exist right now, in slot order. The place in this list is a companion's rank: the
+        // first stands closest to the player.
+        internal static readonly List<CompanionController> Party = new List<CompanionController>();
+        // The player's recent route, copied by the companions.
+        internal static PlayerTrail Trail;
 
         private GameObject _holder;
         private GameObject _partial;
-        private bool _spawnFailed;
+        private GameObject _trailObject;
+        private readonly bool[] _spawnFailed = new bool[MaxSlots];
+        private readonly int[] _lastWanted = new int[MaxSlots];
+        private static int _lastPlanFrame = -1;
 
         // Inactive parent used for cloning, also home of the fireball sprite templates.
         internal static GameObject Holder
@@ -55,7 +79,7 @@ namespace CompanionMod
 
         public override string GetVersion()
         {
-            return "1.0.0.0";
+            return "1.2.0.0";
         }
 
         // ---------------------------------------------------------------- settings and menu
@@ -66,7 +90,65 @@ namespace CompanionMod
             Cfg.CompanionDamage = Mathf.Clamp(Cfg.CompanionDamage, 0, DamagePercents.Length - 1);
             Cfg.EnemyHealth = Mathf.Clamp(Cfg.EnemyHealth, 0, HealthPercents.Length - 1);
             Cfg.Speed = Mathf.Clamp(Cfg.Speed, 0, SpeedChoices.Length - 1);
-            if (Cfg.Skin == null) Cfg.Skin = "";
+            Cfg.Mortal = Mathf.Clamp(Cfg.Mortal, 0, HealthChoices.Length - 1);
+            Cfg.Parry = Mathf.Clamp(Cfg.Parry, 0, ParryChoices.Length - 1);
+            for (int i = 0; i < MaxSlots; i++)
+            {
+                SetSlotType(i, SlotType(i));
+                SetSkin(i, SkinFor(i));
+            }
+        }
+
+        // Slot settings by slot number (0 to 3).
+        internal static int SlotType(int slot)
+        {
+            int v;
+            switch (slot)
+            {
+                case 0: v = Cfg.Slot1; break;
+                case 1: v = Cfg.Slot2; break;
+                case 2: v = Cfg.Slot3; break;
+                default: v = Cfg.Slot4; break;
+            }
+            return Mathf.Clamp(v, 0, SlotChoices.Length - 1);
+        }
+
+        private static void SetSlotType(int slot, int value)
+        {
+            value = Mathf.Clamp(value, 0, SlotChoices.Length - 1);
+            switch (slot)
+            {
+                case 0: Cfg.Slot1 = value; break;
+                case 1: Cfg.Slot2 = value; break;
+                case 2: Cfg.Slot3 = value; break;
+                default: Cfg.Slot4 = value; break;
+            }
+        }
+
+        // The skin folder chosen for a slot; empty means the same skin as the player.
+        internal static string SkinFor(int slot)
+        {
+            string v;
+            switch (slot)
+            {
+                case 0: v = Cfg.Skin; break;
+                case 1: v = Cfg.Skin2; break;
+                case 2: v = Cfg.Skin3; break;
+                default: v = Cfg.Skin4; break;
+            }
+            return v ?? "";
+        }
+
+        private static void SetSkin(int slot, string value)
+        {
+            value = value ?? "";
+            switch (slot)
+            {
+                case 0: Cfg.Skin = value; break;
+                case 1: Cfg.Skin2 = value; break;
+                case 2: Cfg.Skin3 = value; break;
+                default: Cfg.Skin4 = value; break;
+            }
         }
 
         public CompanionSettings OnSaveGlobal()
@@ -84,15 +166,15 @@ namespace CompanionMod
             // Skins are the folders in Mods/Custom Knight/Skins; "Same as player" keeps the player's current skin.
             string[] skins = CompanionSkin.ListSkins();
             string[] skinValues = new string[skins.Length + 1];
-            skinValues[0] = "Same as player";
-            Array.Copy(skins, 0, skinValues, 1, skins.Length);
+            skinValues[0] = "As player";
+            for (int i = 0; i < skins.Length; i++) skinValues[i + 1] = ShortName(skins[i]);
 
-            return new List<IMenuMod.MenuEntry>
+            var entries = new List<IMenuMod.MenuEntry>
             {
                 new IMenuMod.MenuEntry
                 {
                     Name = "Companion damage",
-                    Description = "How hard the companion hits (nail, nail arts and spells).",
+                    Description = "How hard companions hit.",
                     Values = PercentLabels(DamagePercents),
                     Saver = i => Cfg.CompanionDamage = i,
                     Loader = () => Cfg.CompanionDamage
@@ -100,7 +182,7 @@ namespace CompanionMod
                 new IMenuMod.MenuEntry
                 {
                     Name = "Enemy health",
-                    Description = "Enemies take less damage from everyone, so they last longer. Boss phases are not affected.",
+                    Description = "Enemies take less damage, so they last longer.",
                     Values = PercentLabels(HealthPercents),
                     Saver = i => Cfg.EnemyHealth = i,
                     Loader = () => Cfg.EnemyHealth
@@ -108,24 +190,62 @@ namespace CompanionMod
                 new IMenuMod.MenuEntry
                 {
                     Name = "Companion speed",
-                    Description = "Match the player's walking and running speed (Dirtmouth, Sprintmaster), or always use base speed.",
+                    Description = "Match your running speed, or use base speed.",
                     Values = SpeedChoices,
                     Saver = i => Cfg.Speed = i,
                     Loader = () => Cfg.Speed
                 },
                 new IMenuMod.MenuEntry
                 {
-                    Name = "Companion skin",
-                    Description = "Skin from the Custom Knight mod's Skins folder, or the same skin as the player.",
-                    Values = skinValues,
-                    Saver = i => Cfg.Skin = (i <= 0 || i > skins.Length) ? "" : skins[i - 1],
-                    Loader = () =>
-                    {
-                        int index = Array.IndexOf(skins, Cfg.Skin);
-                        return index < 0 ? 0 : index + 1;
-                    }
+                    Name = "Companion health",
+                    Description = "Mortal companions can die. They return at a bench.",
+                    Values = HealthChoices,
+                    Saver = i => Cfg.Mortal = i,
+                    Loader = () => Cfg.Mortal
+                },
+                new IMenuMod.MenuEntry
+                {
+                    Name = "Companion parry",
+                    Description = "How often companions parry attacks.",
+                    Values = ParryChoices,
+                    Saver = i => Cfg.Parry = i,
+                    Loader = () => Cfg.Parry
                 }
             };
+
+            // Four party slots. Each one picks who joins (or nobody) and the skin they wear.
+            for (int i = 0; i < MaxSlots; i++)
+            {
+                int slot = i;
+                entries.Add(new IMenuMod.MenuEntry
+                {
+                    Name = "Companion " + (slot + 1),
+                    Description = "Knight clone, Hornet, or nobody.",
+                    Values = SlotChoices,
+                    Saver = v => SetSlotType(slot, v),
+                    Loader = () => SlotType(slot)
+                });
+                entries.Add(new IMenuMod.MenuEntry
+                {
+                    Name = "Companion " + (slot + 1) + " skin",
+                    Description = "Custom Knight skin. Hornet has no skins.",
+                    Values = skinValues,
+                    Saver = v => SetSkin(slot, (v <= 0 || v > skins.Length) ? "" : skins[v - 1]),
+                    Loader = () =>
+                    {
+                        int index = Array.IndexOf(skins, SkinFor(slot));
+                        return index < 0 ? 0 : index + 1;
+                    }
+                });
+            }
+            return entries;
+        }
+
+        // Long skin folder names run into the label in the menu, so the menu shows a shortened name.
+        private static string ShortName(string name)
+        {
+            const int Max = 10;
+            return name.Length <= Max ? name : name.Substring(0, Max - 1).TrimEnd() + "...";
         }
 
         private static string[] PercentLabels(int[] percents)
@@ -133,6 +253,35 @@ namespace CompanionMod
             string[] labels = new string[percents.Length];
             for (int i = 0; i < percents.Length; i++) labels[i] = percents[i] + "%";
             return labels;
+        }
+
+        // Hollow Knight's own Hornet is preloaded so her animations and moves can be studied (see HornetDump).
+        public override List<(string, string)> GetPreloadNames()
+        {
+            return new List<(string, string)> { (HornetDump.Scene, HornetDump.Path) };
+        }
+
+        public override void Initialize(Dictionary<string, Dictionary<string, GameObject>> preloadedObjects)
+        {
+            try
+            {
+                Dictionary<string, GameObject> scene;
+                GameObject hornet;
+                if (preloadedObjects != null && preloadedObjects.TryGetValue(HornetDump.Scene, out scene) &&
+                    scene.TryGetValue(HornetDump.Path, out hornet) && hornet != null)
+                {
+                    HornetPrefab = hornet;
+                    HornetDump.Write(hornet);
+                    HornetVoice.Build(hornet);
+                }
+                else
+                    Log("Hornet was not preloaded; the Hornet companion is not available.");
+            }
+            catch (Exception e)
+            {
+                Log("Hornet dump failed: " + e.Message);
+            }
+            Initialize();
         }
 
         public override void Initialize()
@@ -171,42 +320,143 @@ namespace CompanionMod
 
         private void OnHeroUpdate()
         {
+            EnsureTrailRecorder();
+
             if (Input.GetKeyDown(KeyCode.F8) || Input.GetKeyDown(KeyCode.F6))
             {
-                Log("Respawn key pressed: destroying companion.");
-                DestroyCompanion();
-                return; // Respawn on the next HeroUpdate, after the old object is destroyed.
+                Log("Respawn key pressed: destroying all companions.");
+                DestroyParty();
+                return; // Respawn on the next HeroUpdate, after the old objects are destroyed.
             }
 
-            if (Companion != null || _spawnFailed) return;
             GameManager gm = GameManager.instance;
             if (gm == null || !gm.IsGameplayScene()) return;
 
-            try
+            // Bring the party in line with the menu: spawn the slots that are on, remove the ones that were
+            // switched off. At most one spawn per update, so four companions do not hitch the game at once.
+            for (int slot = 0; slot < MaxSlots; slot++)
             {
-                Spawn();
-            }
-            catch (Exception e)
-            {
-                _spawnFailed = true;
-                LogError("Spawn failed: " + e);
-                if (_partial != null) UnityEngine.Object.Destroy(_partial);
+                int wanted = SlotType(slot);
+                if (wanted != _lastWanted[slot])
+                {
+                    _lastWanted[slot] = wanted;
+                    _spawnFailed[slot] = false;
+                }
+
+                CompanionController existing = PartyMember(slot);
+
+                // Switching a slot between the Knight clone and Hornet replaces the companion.
+                if (existing != null && wanted != 0 && existing.IsHornet != (wanted == 2))
+                {
+                    Party.Remove(existing);
+                    UnityEngine.Object.Destroy(existing.gameObject);
+                    existing = null;
+                }
+                if (wanted == 0)
+                {
+                    if (existing != null)
+                    {
+                        Party.Remove(existing);
+                        UnityEngine.Object.Destroy(existing.gameObject);
+                    }
+                    continue;
+                }
+                if (existing != null || _spawnFailed[slot]) continue;
+
+                try
+                {
+                    Spawn(slot);
+                }
+                catch (Exception e)
+                {
+                    _spawnFailed[slot] = true;
+                    LogError("Spawn of companion " + (slot + 1) + " failed: " + e);
+                    if (_partial != null) UnityEngine.Object.Destroy(_partial);
+                    _partial = null;
+                }
+                break;
             }
         }
 
-        private void DestroyCompanion()
+        private void EnsureTrailRecorder()
         {
-            if (Companion != null) UnityEngine.Object.Destroy(Companion.gameObject);
-            Companion = null;
-            _spawnFailed = false;
+            if (_trailObject != null) return;
+            Trail = new PlayerTrail();
+            _trailObject = new GameObject("CompanionTrail");
+            UnityEngine.Object.DontDestroyOnLoad(_trailObject);
+            _trailObject.AddComponent<TrailRecorder>();
+        }
+
+        private static CompanionController PartyMember(int slot)
+        {
+            for (int i = 0; i < Party.Count; i++)
+            {
+                if (Party[i] != null && Party[i].Slot == slot) return Party[i];
+            }
+            return null;
+        }
+
+        private void DestroyParty()
+        {
+            foreach (CompanionController c in Party)
+            {
+                if (c != null) UnityEngine.Object.Destroy(c.gameObject);
+            }
+            Party.Clear();
+            for (int i = 0; i < MaxSlots; i++) _spawnFailed[i] = false;
+            CompanionSkin.ClearCaches();
+        }
+
+        // Where a companion stands in the party (0 = first, closest to the player).
+        internal static int RankOf(CompanionController c)
+        {
+            int i = Party.IndexOf(c);
+            return i < 0 ? 0 : i;
+        }
+
+        // How many other companions are already after this enemy.
+        internal static int CountTargeting(HealthManager enemy, CompanionController except)
+        {
+            int n = 0;
+            for (int i = 0; i < Party.Count; i++)
+            {
+                CompanionController c = Party[i];
+                if (c != null && c != except && c.TargetEnemy == enemy) n++;
+            }
+            return n;
+        }
+
+        // Route finding is the heavy part of a companion's turn, so only one companion plans per frame.
+        internal static bool ClaimPlan()
+        {
+            int frame = Time.frameCount;
+            if (frame == _lastPlanFrame) return false;
+            _lastPlanFrame = frame;
+            return true;
+        }
+
+        // Is this object part of a companion (its body, slashes and spell objects, or its fireball)?
+        internal static bool IsCompanionObject(GameObject go)
+        {
+            if (go == null) return false;
+            Transform root = go.transform.root;
+            for (int i = 0; i < Party.Count; i++)
+            {
+                if (Party[i] != null && Party[i].transform == root) return true;
+            }
+            return go.GetComponentInParent<CompanionSpellMarker>() != null;
         }
 
         // ---------------------------------------------------------------- spawning
 
-        private void Spawn()
+        private void Spawn(int slot)
         {
             HeroController hero = HeroController.SilentInstance;
             if (hero == null) return;
+
+            bool hornetSlot = SlotType(slot) == 2;
+            if (hornetSlot && HornetPrefab == null)
+                throw new InvalidOperationException("Hornet was not preloaded, so she cannot join.");
 
             if (_holder == null)
             {
@@ -218,7 +468,7 @@ namespace CompanionMod
             // Cloning under an inactive parent delays Awake until the clone is detached.
             GameObject root = UnityEngine.Object.Instantiate(hero.gameObject, _holder.transform);
             _partial = root;
-            root.name = "Companion";
+            root.name = "Companion " + (slot + 1);
             root.tag = "Untagged";
 
             // Strip the Knight's control logic. Remove FSMs after their helper components.
@@ -257,7 +507,14 @@ namespace CompanionMod
 
             root.layer = BodyLayer;
             CompanionController controller = root.AddComponent<CompanionController>();
-            root.AddComponent<CompanionSkin>();
+            controller.Slot = slot;
+            controller.IsHornet = hornetSlot;
+            if (!hornetSlot)
+            {
+                // Hornet has her own look; skins are made for the Knight's sprite sheets.
+                CompanionSkin skin = root.AddComponent<CompanionSkin>();
+                skin.Slot = slot;
+            }
 
             GameObject hurtbox = new GameObject("Hurtbox");
             hurtbox.layer = 20;
@@ -272,10 +529,11 @@ namespace CompanionMod
             root.transform.SetParent(null, true);
             UnityEngine.Object.DontDestroyOnLoad(root);
 
-            Companion = controller;
+            Party.Add(controller);
+            Party.Sort((a, b) => a.Slot.CompareTo(b.Slot));
             _partial = null;
 
-            Log("Companion spawned.");
+            Log("Companion " + (slot + 1) + (hornetSlot ? " (Hornet)" : "") + " spawned.");
         }
 
         // Keeps only the spell effect objects the companion uses, moves them onto the enemies-only layer, and
@@ -333,11 +591,9 @@ namespace CompanionMod
 
         private void OnHealthManagerHit(On.HealthManager.orig_Hit orig, HealthManager self, HitInstance hitInstance)
         {
-            // Slashes and the Knight-copied spell objects live under the companion; the fireball is a separate
+            // Slashes and the Knight-copied spell objects live under a companion; the fireball is a separate
             // object carrying a marker.
-            CompanionHitActive = Companion != null && hitInstance.Source != null &&
-                                 (hitInstance.Source.transform.root == Companion.transform ||
-                                  hitInstance.Source.GetComponentInParent<CompanionSpellMarker>() != null);
+            CompanionHitActive = hitInstance.Source != null && IsCompanionObject(hitInstance.Source);
             // Menu settings: companion damage, and "enemy health" (enemies take proportionally less damage,
             // which keeps boss phase thresholds working).
             float factor = DamagePercents[Cfg.CompanionDamage] > 0 && CompanionHitActive

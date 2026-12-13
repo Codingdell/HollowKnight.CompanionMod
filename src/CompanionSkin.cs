@@ -18,19 +18,23 @@ namespace CompanionMod
         // Skin PNGs that are also matched by exact size, because their size is unique among the files above.
         private static readonly string[] SizeStems = { "Knight", "Sprint", "Shriek" };
 
+        // Which party slot this skin belongs to (0 to 3). Each slot has its own skin setting.
+        public int Slot;
+
         private string applied;   // null until the first LateUpdate
         private bool active;
         private readonly Dictionary<Material, Material> toClone = new Dictionary<Material, Material>();
         private readonly Dictionary<Material, Material> toOriginal = new Dictionary<Material, Material>();
         private readonly HashSet<Material> unswapped = new HashSet<Material>();
-        private readonly Dictionary<string, Texture2D> textures = new Dictionary<string, Texture2D>();
+        // Loaded skin textures are shared by every companion (a Knight sheet is 64 MB when loaded).
+        private static readonly Dictionary<string, Texture2D> textures = new Dictionary<string, Texture2D>();
         private readonly Dictionary<string, string> files = new Dictionary<string, string>();
-        private readonly Dictionary<string, int[]> sizes = new Dictionary<string, int[]>();
+        private static readonly Dictionary<string, int[]> sizes = new Dictionary<string, int[]>();
         private readonly List<Renderer> buffer = new List<Renderer>();
         private readonly List<GameObject> tracked = new List<GameObject>();
         private readonly HashSet<string> logged = new HashSet<string>();
         private readonly Dictionary<Material, tk2dSpriteCollectionData> collections = new Dictionary<Material, tk2dSpriteCollectionData>();
-        private readonly Dictionary<string, string> layoutMatch = new Dictionary<string, string>();
+        private static readonly Dictionary<string, string> layoutMatch = new Dictionary<string, string>();
         private float nextPrune;
         private static MethodInfo loadImage;
 
@@ -68,6 +72,27 @@ namespace CompanionMod
             return names.ToArray();
         }
 
+        // Frees the loaded skin textures (when the party is rebuilt) so edited skin files are read again.
+        internal static void ClearCaches()
+        {
+            foreach (Texture2D tex in textures.Values)
+            {
+                if (tex != null) Destroy(tex);
+            }
+            textures.Clear();
+            sizes.Clear();
+            layoutMatch.Clear();
+        }
+
+        private void OnDestroy()
+        {
+            // The material copies belong to this companion.
+            foreach (Material clone in toOriginal.Keys)
+            {
+                if (clone != null) Destroy(clone);
+            }
+        }
+
         // Effects the companion spawns outside its own hierarchy (fireballs, Crystal Heart effects) are handed
         // over here so they wear the skin too.
         internal void Track(GameObject go)
@@ -79,7 +104,7 @@ namespace CompanionMod
 
         private void LateUpdate()
         {
-            string wanted = CompanionModMain.Cfg.Skin ?? "";
+            string wanted = CompanionModMain.SkinFor(Slot);
             if (applied != wanted) Apply(wanted);
 
             Swap(gameObject);
@@ -182,7 +207,6 @@ namespace CompanionMod
             sizes.Clear();
             unswapped.Clear();
             logged.Clear();
-            layoutMatch.Clear();
 
             string dir = null;
             if (skin.Length > 0)
@@ -191,7 +215,7 @@ namespace CompanionMod
                 if (root != null) dir = Path.Combine(root, skin);
                 if (dir == null || !Directory.Exists(dir))
                 {
-                    CompanionModMain.Say("Companion skin folder not found: " + skin);
+                    CompanionModMain.Say("Companion " + (Slot + 1) + " skin folder not found: " + skin);
                     dir = null;
                 }
             }
@@ -204,12 +228,12 @@ namespace CompanionMod
                     string path = Path.Combine(dir, stem + ".png");
                     if (File.Exists(path)) files[stem] = path;
                 }
-                CompanionModMain.Say("Companion skin '" + skin + "': " + files.Count + " texture files (" +
+                CompanionModMain.Say("Companion " + (Slot + 1) + " skin '" + skin + "': " + files.Count + " texture files (" +
                                      string.Join(", ", new List<string>(files.Keys).ToArray()) + ").");
             }
             else
             {
-                CompanionModMain.Say("Companion uses the player's skin.");
+                CompanionModMain.Say("Companion " + (Slot + 1) + " uses the player's skin.");
             }
 
             // Re-point the copies that already exist. Materials the new skin has no file for go back to the shared
@@ -325,7 +349,7 @@ namespace CompanionMod
             Texture t = material.mainTexture;
             if (t == null) return null;
 
-            string key = NameOf(coll) + "|" + t.width + "x" + t.height;
+            string key = applied + "|" + NameOf(coll) + "|" + t.width + "x" + t.height;
             string cached;
             if (layoutMatch.TryGetValue(key, out cached)) return cached.Length > 0 ? cached : null;
 
@@ -357,11 +381,125 @@ namespace CompanionMod
 
             string result = null;
             if (best != null && bestScore >= 0.65f && bestScore >= secondScore + 0.1f) result = best;
+            string how = "box edges";
+
+            // The spell sheets (VS, Wraiths, VoidSpells) are the same size and the box test cannot tell them apart.
+            // Every skin sheet keeps the game's layout, so the shape of the picture itself decides: the file whose
+            // opaque areas overlap the game's own sheet best is the right one.
+            if (result == null && report.Count > 0)
+            {
+                var maskReport = new List<string>();
+                string byMask = MatchMask(material, maskReport);
+                if (maskReport.Count > 0) report.Add("shape: " + string.Join(", ", maskReport.ToArray()));
+                if (byMask != null)
+                {
+                    result = byMask;
+                    how = "shape overlap";
+                }
+            }
+
             layoutMatch[key] = result ?? "";
             if (report.Count > 0)
-                CompanionModMain.Say("Skin: collection '" + NameOf(coll) + "' sheet layout scores: " +
-                                     string.Join(", ", report.ToArray()) + " -> " + (result ?? "no clear match"));
+                CompanionModMain.Say("Skin: collection '" + NameOf(coll) + "' sheet scores: " +
+                                     string.Join("; ", report.ToArray()) + " -> " +
+                                     (result != null ? result + " (by " + how + ")" : "no clear match"));
             return result;
+        }
+
+        // Which skin file belongs to a game sheet, judged from where the sheet is opaque (see MatchLayout).
+        private string MatchMask(Material material, List<string> report)
+        {
+            Texture t = material.mainTexture;
+            if (t == null) return null;
+            try
+            {
+                byte[] game = AlphaMask(t);
+                if (game == null) return null;
+
+                string best = null;
+                float bestScore = 0f, secondScore = 0f;
+                foreach (string stem in NameStems)
+                {
+                    string path;
+                    if (!files.TryGetValue(stem, out path)) continue;
+                    int[] size = ImageSize(path);
+                    if (size == null || size[0] != t.width || size[1] != t.height) continue;
+                    Texture2D tex = LoadTexture(path);
+                    if (tex == null) continue;
+                    byte[] mask = AlphaMask(tex);
+                    if (mask == null) continue;
+
+                    int inter = 0, union = 0;
+                    for (int i = 0; i < game.Length; i++)
+                    {
+                        bool a = game[i] != 0, b = mask[i] != 0;
+                        if (a || b) union++;
+                        if (a && b) inter++;
+                    }
+                    float score = union > 0 ? (float)inter / union : 0f;
+                    report.Add(stem + " " + score.ToString("0.00"));
+                    if (score > bestScore)
+                    {
+                        secondScore = bestScore;
+                        bestScore = score;
+                        best = stem;
+                    }
+                    else if (score > secondScore)
+                    {
+                        secondScore = score;
+                    }
+                }
+                return best != null && bestScore >= 0.4f && bestScore >= secondScore + 0.12f ? best : null;
+            }
+            catch (System.Exception e)
+            {
+                CompanionModMain.Say("Skin shape check failed: " + e.Message);
+                return null;
+            }
+        }
+
+        // A coarse picture of where a texture is opaque: 256 x 256, 1 = visible. The texture is shrunk on the GPU in
+        // halving steps so thin lines are not lost.
+        private static byte[] AlphaMask(Texture src)
+        {
+            const int N = 256;
+            RenderTexture previous = RenderTexture.active;
+            RenderTexture current = null;
+            try
+            {
+                int size = Mathf.Max(src.width, src.height);
+                Texture from = src;
+                while (size > N)
+                {
+                    size = Mathf.Max(N, size / 2);
+                    RenderTexture next = RenderTexture.GetTemporary(size, size, 0, RenderTextureFormat.ARGB32,
+                                                                    RenderTextureReadWrite.Linear);
+                    Graphics.Blit(from, next);
+                    if (current != null) RenderTexture.ReleaseTemporary(current);
+                    current = next;
+                    from = next;
+                }
+                if (current == null)
+                {
+                    current = RenderTexture.GetTemporary(N, N, 0, RenderTextureFormat.ARGB32, RenderTextureReadWrite.Linear);
+                    Graphics.Blit(src, current);
+                }
+
+                RenderTexture.active = current;
+                var read = new Texture2D(current.width, current.height, TextureFormat.RGBA32, false);
+                read.ReadPixels(new Rect(0, 0, current.width, current.height), 0, 0);
+                Color32[] px = read.GetPixels32();
+                Destroy(read);
+
+                var mask = new byte[px.Length];
+                for (int i = 0; i < px.Length; i++) mask[i] = (byte)(px[i].a > 40 ? 1 : 0);
+                return mask;
+            }
+            finally
+            {
+                RenderTexture.active = previous;
+                if (current != null) RenderTexture.ReleaseTemporary(current);
+            }
         }
 
         private static float LayoutScore(Color32[] px, int w, int h, tk2dSpriteCollectionData coll)

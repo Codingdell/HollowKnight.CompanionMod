@@ -1,4 +1,4 @@
-# Publishing CompanionMod 1.0.0
+# Publishing CompanionMod
 
 This is the whole route from your folder to GitHub to Lumafly. Everything in CAPITALS is yours to fill in.
 
@@ -6,7 +6,7 @@ This is the whole route from your folder to GitHub to Lumafly. Everything in CAP
 1. Open a terminal in the repository folder.
 2. `dotnet build -c Release -p:HollowKnightDir="D:\SteamLibrary\steamapps\common\Hollow Knight"`
 3. The file you need is `bin\Release\CompanionMod.dll`.
-4. Start the game once with it and check the main menu shows `CompanionMod 1.0.0.0`.
+4. Start the game once with it and check the main menu shows the new version (for example `CompanionMod 1.1.0.0`).
 
 ## 2. Make the release zip
 Lumafly unpacks the zip into `Mods\CompanionMod\`, so the zip holds the files directly, not inside another folder.
@@ -30,7 +30,7 @@ Keep the long `Hash` value. If you ever re-make the zip, the hash changes and mu
    ```
    git init
    git add .
-   git commit -m "CompanionMod 1.0.0"
+   git commit -m "CompanionMod 1.2.0"
    git branch -M main
    git remote add origin https://github.com/YOUR-USERNAME/HollowKnight.CompanionMod.git
    git push -u origin main
@@ -49,7 +49,7 @@ At this point people can already install it by hand from the release page.
 ## 5. Get it into Lumafly
 Lumafly reads a public list of mods called **modlinks**. You add your mod with a pull request.
 1. Go to https://github.com/hk-modding/modlinks and press **Fork**.
-2. In your fork, open `ModLinks.xml`, and add the `<Manifest>` from `docs/ModLinks-entry.xml` in alphabetical position among the other mods. Fill in your username, name, link and the SHA256 from step 2.
+2. In your fork, open `ModLinks.xml`, and add the `<Manifest>` from `docs/ModLinks-entry.xml` at the end of the file, just before `</ModLinks>` (the list is not alphabetical, new mods go last). Fill in your username, name, link and the SHA256 from step 2.
 3. Commit, then press **Contribute → Open pull request** to the original repository. Title it `Add CompanionMod`.
 4. A check runs on the pull request: it downloads your zip and compares the hash. If it fails, the hash or link is wrong.
 5. A maintainer reviews it and may ask for changes. After it is merged, the mod appears in Lumafly (it can take a few minutes, and Lumafly may need a restart or refresh).
@@ -57,13 +57,13 @@ Lumafly reads a public list of mods called **modlinks**. You add your mod with a
 If the modlinks repository's own instructions or the format differ from what is here, follow the repository: the pull-request template and the rest of the file are the authority.
 
 ## Updating later
-1. Raise the version in `src/Class1.cs` (`GetVersion`), in `CompanionMod.csproj` and in the entry, for example `1.0.1.0`.
-2. Build, make a new zip, new GitHub release (`v1.0.1`).
-3. Open another pull request that changes `<Version>`, `<Link>` and the SHA256 in your existing entry.
+1. Raise the version in `src/Class1.cs` (`GetVersion`), in `CompanionMod.csproj` and in the entry, for example `1.2.0.0`.
+2. Build, make a new zip, new GitHub release (`v1.2.0`).
+3. Open another pull request that changes `<Version>`, `<Link>` and the SHA256 in your existing entry (find the `CompanionMod` entry in `ModLinks.xml` and edit those three values; do not add a second entry).
 
 ## Before you post it, a short checklist
 - [ ] `YOUR NAME` and `YOUR-USERNAME` replaced in `LICENSE`, `README.md`, and the modlinks entry.
-- [ ] Release DLL tested in the game, version shows as 1.0.0.0.
+- [ ] Release DLL tested in the game, version shows correctly on the main menu.
 - [ ] Zip contains only your DLL (and the optional extras).
 - [ ] Repository has no game files in it.
 - [ ] SHA256 in the entry matches the zip that is attached to the release.

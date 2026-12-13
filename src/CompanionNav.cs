@@ -3,7 +3,7 @@ using UnityEngine;
 
 namespace CompanionMod
 {
-    internal enum NavEdge { Walk, Jump, Drop }
+    internal enum NavEdge { Walk, Jump, Drop, Climb, Crystal }
 
     internal struct NavStep
     {
@@ -12,9 +12,10 @@ namespace CompanionMod
         public NavEdge Edge;   // how this step is travelled
     }
 
-    // Finds a route over the room's floors for the companion: walking, stepping down, dropping off ledges and
-    // jumping (single or double) between platforms. The room is sampled on demand with physics queries, so it
-    // works in every room without any prepared data.
+    // Finds a route over the room's floors for the companion: walking, stepping down, dropping off ledges,
+    // jumping (single or double) between platforms, climbing walls by wall jumping (Mantis Claw) and flying across
+    // gaps with Crystal Heart. The room is sampled on demand with physics queries, so it works in every room
+    // without any prepared data.
     internal sealed class CompanionNav
     {
         private const int TerrainMask = (1 << 8) | (1 << 25);
@@ -24,10 +25,14 @@ namespace CompanionMod
         private const int MaxColumns = 180;
         private const int DropColumns = 8;
         private const float MaxReach = 9f;
+        private const int WallMask = 1 << 8;
+        private const float MaxClimb = 18f;       // tallest wall the route finder will climb
+        private const int ClimbColumns = 4;       // how far from the wall the ledge on top may be
+        private const int CrystalColumns = 44;    // how far across a gap Crystal Heart is considered (22 units)
 
         private float w = 0.8f, h = 1.5f, speed = 8.3f, g = 30f;
         private float jumpH = 3.5f, doubleH = 2f, dashExtra;
-        private bool canDouble;
+        private bool canDouble, canWall, canCrystal;
 
         private readonly List<Vector2> pos = new List<Vector2>();
         private readonly List<int> col = new List<int>();
@@ -45,8 +50,11 @@ namespace CompanionMod
         }
 
         public void Configure(Vector2 bodySize, float runSpeed, float jumpSpeed, int jumpSteps, float gravityScale,
-                              bool doubleJump, int doubleJumpSteps, bool dash, float dashDistance)
+                              bool doubleJump, int doubleJumpSteps, bool dash, float dashDistance,
+                              bool wallJump, bool crystalHeart)
         {
+            canWall = wallJump;
+            canCrystal = crystalHeart;
             w = Mathf.Max(0.4f, bodySize.x);
             h = Mathf.Max(0.8f, bodySize.y);
             speed = Mathf.Max(3f, runSpeed);
@@ -343,6 +351,88 @@ namespace CompanionMod
                         outLinks.Add(l);
                     }
                 }
+
+                // Climbing: up the wall beside this floor to a ledge too high to jump to.
+                if (canWall) AddClimbLinks(i, sgn, outLinks);
+
+                // Crystal Heart: from the edge of a floor, across a gap to the next floor at about the same height.
+                if (canCrystal && !walked) AddCrystalLinks(i, sgn, outLinks);
+            }
+        }
+
+        private void AddClimbLinks(int i, int sgn, List<Link> outLinks)
+        {
+            Vector2 p = pos[i];
+            int c = col[i];
+            Vector2 side = new Vector2(sgn, 0f);
+
+            RaycastHit2D wallHit = Physics2D.Raycast(new Vector2(p.x, p.y + 0.8f), side, 0.9f, WallMask);
+            if (wallHit.collider == null || wallHit.collider.isTrigger || wallHit.collider.GetComponent<NonSlider>() != null)
+                return;
+
+            float tall = jumpH + doubleH;
+            for (int k = 1; k <= ClimbColumns; k++)
+            {
+                List<int> list;
+                if (!columns.TryGetValue(c + sgn * k, out list)) continue;
+                foreach (int m in list)
+                {
+                    float dy = pos[m].y - p.y;
+                    if (dy <= tall * 0.9f || dy > MaxClimb) continue;   // low ledges are jumped to
+                    if (!WallClimbable(p, side, pos[m].y)) continue;
+
+                    Link l = new Link();
+                    l.To = m;
+                    l.Cost = 3f + dy * 0.8f;
+                    l.Kind = NavEdge.Climb;
+                    outLinks.Add(l);
+                }
+            }
+        }
+
+        // A wall all the way up to the ledge that can be clung to, and open air beside it to climb in.
+        private bool WallClimbable(Vector2 p, Vector2 side, float topY)
+        {
+            for (float y = p.y + 0.8f; y < topY - 0.4f; y += 1.5f)
+            {
+                RaycastHit2D h = Physics2D.Raycast(new Vector2(p.x, y), side, 1.0f, WallMask);
+                if (h.collider == null || h.collider.isTrigger || h.collider.GetComponent<NonSlider>() != null) return false;
+            }
+            float rise = topY - p.y;
+            return Physics2D.BoxCast(BoxCenter(p.x, p.y), BoxSize(), 0f, Vector2.up, rise, TerrainMask).collider == null;
+        }
+
+        private void AddCrystalLinks(int i, int sgn, List<Link> outLinks)
+        {
+            Vector2 p = pos[i];
+            int c = col[i];
+
+            for (int k = 2; k <= CrystalColumns; k++)
+            {
+                List<int> list;
+                if (!columns.TryGetValue(c + sgn * k, out list)) continue;
+                int found = -1;
+                foreach (int m in list)
+                {
+                    if (Mathf.Abs(pos[m].y - p.y) <= StepUp)
+                    {
+                        found = m;
+                        break;
+                    }
+                }
+                if (found < 0) continue;
+
+                // Only the first floor across the gap, and only if the flight there is clear.
+                float dist = Mathf.Abs(pos[found].x - p.x);
+                if (Physics2D.BoxCast(BoxCenter(p.x, p.y + 0.3f), BoxSize(), 0f, new Vector2(sgn, 0f), dist, TerrainMask).collider == null)
+                {
+                    Link l = new Link();
+                    l.To = found;
+                    l.Cost = 12f + dist / 30f;   // dearer than any jump, so it is only used when nothing else works
+                    l.Kind = NavEdge.Crystal;
+                    outLinks.Add(l);
+                }
+                break;
             }
         }
 

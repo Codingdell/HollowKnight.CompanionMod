@@ -43,7 +43,7 @@ namespace CompanionMod
             // 0/1 = normal enemy hits. Higher types are spikes, acid, lava and pits: ignored.
             if (damage <= 0 || hazard > 1) return;
 
-            Owner.Stagger(go.transform.position.x > transform.position.x);
+            if (Owner.Stagger(go.transform.position.x > transform.position.x)) Owner.TakeDamage(damage);
         }
     }
 }
