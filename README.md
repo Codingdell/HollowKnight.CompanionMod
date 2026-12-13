@@ -74,7 +74,7 @@ Install the **Custom Knight** mod first (it is in Lumafly). Put skin folders in
 ## Known limits
 
 - Immortal companions have no health and do not retreat. Companions dodge and parry enemy attacks only some of the time, ignore spikes, acid and other hazards, and heal for free (no soul).
-- Hornet's effects and sounds are taken from her boss fight in the game and may not match every move perfectly. She cannot wear skins.
+- Hornet's effects and sounds are taken from her boss fight in the game and may not match every move perfectly. Hornet doesn't support custom skins yet. This may change in a future update.
 - In the mod menu, moving with the arrow keys can get stuck between two neighbouring rows (the mouse always works). The cause is not found yet.
 - The wall-climb routes of the route finder are new and not as well tested as walking and jumping. When a route fails, the companion teleports to you.
 - Four companions use more processing. If the game slows down, use fewer.
