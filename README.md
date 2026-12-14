@@ -57,7 +57,7 @@ By default the companions cannot die: enemies can only **stagger** them the way 
 
 ## Install
 
-**With Lumafly** (once it is listed there): search for *CompanionMod* and press install.
+**With Lumafly** : search for *CompanionMod* and press install.
 
 **By hand:**
 1. Install the Hollow Knight Modding API (easiest through [Lumafly](https://themulhima.github.io/Lumafly)).
