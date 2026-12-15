@@ -321,6 +321,7 @@ namespace CompanionMod
 
         private void LateUpdate()
         {
+            UpdateKnightFx();   // heal and double jump particles (CompanionEffects.cs)
             if (!IsHornet) return;
 
             // Something of the Knight's may switch its renderer back on when it starts, so this runs every frame.

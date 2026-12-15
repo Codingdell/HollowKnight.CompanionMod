@@ -8,7 +8,7 @@ namespace CompanionMod
     // when the player rests at a bench. An immortal companion (the default) only staggers, as before.
     public partial class CompanionController
     {
-        private const float DodgeRange = 3.2f;       // enemy attacks closer than this are dodged
+        private const float DodgeRange = 3.2f;       // enemy attacks closer than this are dodged (a bit more in the Radiance fight)
         private const float DodgeChance = 0.75f;
         private const float DodgeCooldown = 1.1f;
         private const float FullHealTime = 7f;       // seconds to heal from no masks to all masks in one focus
@@ -193,7 +193,7 @@ namespace CompanionMod
 
             float cooldown = hornet ? DodgeCooldown * 0.4f : DodgeCooldown;
             Vector2 where;
-            if (!FindThreat(pos, hornet ? DodgeRange * 1.5f : DodgeRange, AttackLayerMask, out where))
+            if (!FindThreat(pos, (DodgeRange + (VoidScene ? 0.8f : 0f)) * (hornet ? 1.5f : 1f), AttackLayerMask, out where))
             {
                 nextDodgeTime = now + 0.1f;
                 return false;
@@ -205,6 +205,8 @@ namespace CompanionMod
             }
 
             float away = where.x >= pos.x ? -1f : 1f;
+            // From straight above or below: the side is picked, toward the player when that way is clear.
+            if (VoidScene && Mathf.Abs(where.x - pos.x) < 0.9f) away = DodgeSide(pos);
             if (HasDash(pd) && now >= nextDashTime && (grounded || !airDashed) && DashPathClear(body.bounds, away))
             {
                 nextDodgeTime = now + cooldown;

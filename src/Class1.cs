@@ -13,6 +13,7 @@ namespace CompanionMod
         private static readonly string[] SpeedChoices = { "Match player", "Base speed" };
         private static readonly string[] HealthChoices = { "Immortal", "Mortal" };
         private static readonly string[] ParryChoices = { "Off", "Rare", "Normal", "Often" };
+        private static readonly string[] ExtraChoices = { "Off", "On" };
         private static readonly float[] ParryFactors = { 0f, 0.5f, 1f, 1.8f };
 
         // How often companions try to parry, as a multiplier of the normal chance (0 = never).
@@ -27,6 +28,8 @@ namespace CompanionMod
         // Hollow Knight's Hornet (the Godhome copy), preloaded at start-up. The Hornet companion wears her sprites.
         internal static GameObject HornetPrefab;
         public const int MaxSlots = 4;
+        // The four party slots, plus one more place for Hornet (menu: Extra Hornet).
+        public const int TotalSlots = 5;
 
         internal static CompanionSettings Cfg = new CompanionSettings();
         private static readonly Dictionary<int, float> DamageCarry = new Dictionary<int, float>();
@@ -46,8 +49,8 @@ namespace CompanionMod
         private GameObject _holder;
         private GameObject _partial;
         private GameObject _trailObject;
-        private readonly bool[] _spawnFailed = new bool[MaxSlots];
-        private readonly int[] _lastWanted = new int[MaxSlots];
+        private readonly bool[] _spawnFailed = new bool[TotalSlots];
+        private readonly int[] _lastWanted = new int[TotalSlots];
         private static int _lastPlanFrame = -1;
 
         // Inactive parent used for cloning, also home of the fireball sprite templates.
@@ -79,7 +82,7 @@ namespace CompanionMod
 
         public override string GetVersion()
         {
-            return "1.2.0.0";
+            return "1.3.0.0";
         }
 
         // ---------------------------------------------------------------- settings and menu
@@ -92,11 +95,13 @@ namespace CompanionMod
             Cfg.Speed = Mathf.Clamp(Cfg.Speed, 0, SpeedChoices.Length - 1);
             Cfg.Mortal = Mathf.Clamp(Cfg.Mortal, 0, HealthChoices.Length - 1);
             Cfg.Parry = Mathf.Clamp(Cfg.Parry, 0, ParryChoices.Length - 1);
+            Cfg.ExtraHornet = Mathf.Clamp(Cfg.ExtraHornet, 0, 1);
             for (int i = 0; i < MaxSlots; i++)
             {
                 SetSlotType(i, SlotType(i));
                 SetSkin(i, SkinFor(i));
             }
+            for (int i = 0; i < TotalSlots; i++) SetMask(i, MaskFor(i));
         }
 
         // Slot settings by slot number (0 to 3).
@@ -108,6 +113,7 @@ namespace CompanionMod
                 case 0: v = Cfg.Slot1; break;
                 case 1: v = Cfg.Slot2; break;
                 case 2: v = Cfg.Slot3; break;
+                case 4: v = Cfg.ExtraHornet == 1 ? 2 : 0; break;   // the extra place is always Hornet
                 default: v = Cfg.Slot4; break;
             }
             return Mathf.Clamp(v, 0, SlotChoices.Length - 1);
@@ -151,6 +157,41 @@ namespace CompanionMod
             }
         }
 
+        // The health bar mask chosen for a party slot (0 to 4, 4 is the extra Hornet); empty means the slot's own.
+        internal static string MaskFor(int slot)
+        {
+            string v;
+            switch (slot)
+            {
+                case 0: v = Cfg.Mask1; break;
+                case 1: v = Cfg.Mask2; break;
+                case 2: v = Cfg.Mask3; break;
+                case 3: v = Cfg.Mask4; break;
+                default: v = Cfg.MaskExtra; break;
+            }
+            return v ?? "";
+        }
+
+        private static void SetMask(int slot, string value)
+        {
+            value = value ?? "";
+            switch (slot)
+            {
+                case 0: Cfg.Mask1 = value; break;
+                case 1: Cfg.Mask2 = value; break;
+                case 2: Cfg.Mask3 = value; break;
+                case 3: Cfg.Mask4 = value; break;
+                default: Cfg.MaskExtra = value; break;
+            }
+        }
+
+        // The mask style a companion's health bar uses right now: its choice, or the drawn mask of its slot.
+        internal static string MaskStyleFor(int slot)
+        {
+            string v = MaskFor(slot);
+            return v.Length > 0 ? v : MaskStyles.Default(slot);
+        }
+
         public CompanionSettings OnSaveGlobal()
         {
             return Cfg;
@@ -163,51 +204,57 @@ namespace CompanionMod
 
         public List<IMenuMod.MenuEntry> GetMenuData(IMenuMod.MenuEntry? toggleButtonEntry)
         {
+            Loc.Reload();   // menu text in the game's language
+
             // Skins are the folders in Mods/Custom Knight/Skins; "Same as player" keeps the player's current skin.
+            MaskStyles.EnsureFolder();
+            MaskStyles.ClearPictures();   // pictures that changed are read again
+            string[] maskFiles = MaskStyles.ListFiles();
+            string[] maskValues = MaskStyles.MenuValues(maskFiles);
             string[] skins = CompanionSkin.ListSkins();
             string[] skinValues = new string[skins.Length + 1];
-            skinValues[0] = "As player";
+            skinValues[0] = Loc.T("As player");
             for (int i = 0; i < skins.Length; i++) skinValues[i + 1] = ShortName(skins[i]);
 
             var entries = new List<IMenuMod.MenuEntry>
             {
                 new IMenuMod.MenuEntry
                 {
-                    Name = "Companion damage",
-                    Description = "How hard companions hit.",
+                    Name = Loc.T("Companion damage"),
+                    Description = Loc.T("How hard companions hit."),
                     Values = PercentLabels(DamagePercents),
                     Saver = i => Cfg.CompanionDamage = i,
                     Loader = () => Cfg.CompanionDamage
                 },
                 new IMenuMod.MenuEntry
                 {
-                    Name = "Enemy health",
-                    Description = "Enemies take less damage, so they last longer.",
+                    Name = Loc.T("Enemy health"),
+                    Description = Loc.T("Enemies take less damage, so they last longer."),
                     Values = PercentLabels(HealthPercents),
                     Saver = i => Cfg.EnemyHealth = i,
                     Loader = () => Cfg.EnemyHealth
                 },
                 new IMenuMod.MenuEntry
                 {
-                    Name = "Companion speed",
-                    Description = "Match your running speed, or use base speed.",
-                    Values = SpeedChoices,
+                    Name = Loc.T("Companion speed"),
+                    Description = Loc.T("Match your running speed, or use base speed."),
+                    Values = Loc.Map(SpeedChoices),
                     Saver = i => Cfg.Speed = i,
                     Loader = () => Cfg.Speed
                 },
                 new IMenuMod.MenuEntry
                 {
-                    Name = "Companion health",
-                    Description = "Mortal companions can die. They return at a bench.",
-                    Values = HealthChoices,
+                    Name = Loc.T("Companion health"),
+                    Description = Loc.T("Mortal companions can die. They return at a bench."),
+                    Values = Loc.Map(HealthChoices),
                     Saver = i => Cfg.Mortal = i,
                     Loader = () => Cfg.Mortal
                 },
                 new IMenuMod.MenuEntry
                 {
-                    Name = "Companion parry",
-                    Description = "How often companions parry attacks.",
-                    Values = ParryChoices,
+                    Name = Loc.T("Companion parry"),
+                    Description = Loc.T("How often companions parry attacks."),
+                    Values = Loc.Map(ParryChoices),
                     Saver = i => Cfg.Parry = i,
                     Loader = () => Cfg.Parry
                 }
@@ -219,16 +266,16 @@ namespace CompanionMod
                 int slot = i;
                 entries.Add(new IMenuMod.MenuEntry
                 {
-                    Name = "Companion " + (slot + 1),
-                    Description = "Knight clone, Hornet, or nobody.",
-                    Values = SlotChoices,
+                    Name = Loc.F("Companion {0}", slot + 1),
+                    Description = Loc.T("Knight clone, Hornet, or nobody."),
+                    Values = Loc.Map(SlotChoices),
                     Saver = v => SetSlotType(slot, v),
                     Loader = () => SlotType(slot)
                 });
                 entries.Add(new IMenuMod.MenuEntry
                 {
-                    Name = "Companion " + (slot + 1) + " skin",
-                    Description = "Custom Knight skin. Hornet has no skins.",
+                    Name = Loc.F("Companion {0} skin", slot + 1),
+                    Description = Loc.T("Custom Knight skin. Hornet has no skins."),
                     Values = skinValues,
                     Saver = v => SetSkin(slot, (v <= 0 || v > skins.Length) ? "" : skins[v - 1]),
                     Loader = () =>
@@ -237,8 +284,33 @@ namespace CompanionMod
                         return index < 0 ? 0 : index + 1;
                     }
                 });
+                entries.Add(MaskEntry(Loc.F("Companion {0} healthbar", slot + 1), slot, maskFiles, maskValues));
             }
+            // One more Hornet on top of the four slots.
+            entries.Add(new IMenuMod.MenuEntry
+            {
+                Name = Loc.T("Extra Hornet"),
+                Description = Loc.T("Hornet joins as a fifth companion."),
+                Values = Loc.Map(ExtraChoices),
+                Saver = v => Cfg.ExtraHornet = v,
+                Loader = () => Cfg.ExtraHornet
+            });
+            entries.Add(MaskEntry(Loc.T("Extra Hornet healthbar"), 4, maskFiles, maskValues));
+            Loc.WriteTemplate();   // lang/template.txt, for translators
             return entries;
+        }
+
+        // One "healthbar" row: the mask a companion's health bar uses (the drawn ones, and any picture in the masks folder).
+        private static IMenuMod.MenuEntry MaskEntry(string name, int slot, string[] files, string[] values)
+        {
+            return new IMenuMod.MenuEntry
+            {
+                Name = name,
+                Description = Loc.T("Mask style. Your own PNGs in the masks folder are listed too."),
+                Values = values,
+                Saver = v => SetMask(slot, MaskStyles.FromIndex(v, files)),
+                Loader = () => MaskStyles.ToIndex(MaskFor(slot), files)
+            };
         }
 
         // Long skin folder names run into the label in the menu, so the menu shows a shortened name.
@@ -287,6 +359,7 @@ namespace CompanionMod
         public override void Initialize()
         {
             Instance = this;
+            MaskStyles.EnsureFolder();
             SetupLayers();
 
             ModHooks.HeroUpdateHook += OnHeroUpdate;
@@ -334,7 +407,7 @@ namespace CompanionMod
 
             // Bring the party in line with the menu: spawn the slots that are on, remove the ones that were
             // switched off. At most one spawn per update, so four companions do not hitch the game at once.
-            for (int slot = 0; slot < MaxSlots; slot++)
+            for (int slot = 0; slot < TotalSlots; slot++)
             {
                 int wanted = SlotType(slot);
                 if (wanted != _lastWanted[slot])
@@ -385,6 +458,7 @@ namespace CompanionMod
             _trailObject = new GameObject("CompanionTrail");
             UnityEngine.Object.DontDestroyOnLoad(_trailObject);
             _trailObject.AddComponent<TrailRecorder>();
+            _trailObject.AddComponent<PlayerAnimLogger>();   // writes player-anims.txt
         }
 
         private static CompanionController PartyMember(int slot)
@@ -403,7 +477,7 @@ namespace CompanionMod
                 if (c != null) UnityEngine.Object.Destroy(c.gameObject);
             }
             Party.Clear();
-            for (int i = 0; i < MaxSlots; i++) _spawnFailed[i] = false;
+            for (int i = 0; i < TotalSlots; i++) _spawnFailed[i] = false;
             CompanionSkin.ClearCaches();
         }
 
@@ -468,6 +542,10 @@ namespace CompanionMod
             // Cloning under an inactive parent delays Awake until the clone is detached.
             GameObject root = UnityEngine.Object.Instantiate(hero.gameObject, _holder.transform);
             _partial = root;
+            // The clone takes over the Knight's physics state of that moment. The ModLog showed Hornet's body as kinematic,
+            // which gravity does not move, so she hovered. Companions always use normal physics.
+            Rigidbody2D rootBody = root.GetComponent<Rigidbody2D>();
+            if (rootBody != null) rootBody.bodyType = RigidbodyType2D.Dynamic;
             root.name = "Companion " + (slot + 1);
             root.tag = "Untagged";
 

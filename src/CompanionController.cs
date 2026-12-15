@@ -19,8 +19,7 @@ namespace CompanionMod
         private const float FollowStop = 1.8f;
         private const float CatchUpDistance = 10f;
         private const float TeleportDistance = 28f;
-        private const float AggroRadius = 9f;
-        private const float ChaseLeash = 18f;
+        // How far enemies are noticed: see AggroX and ChaseX in CompanionSafety.cs.
         private const float EngageGap = 1.0f;
         private const float DashInGap = 6f;
         private const float SideReachX = 1.7f;
@@ -309,6 +308,7 @@ namespace CompanionMod
         {
             hero = HeroController.SilentInstance;
             rb = GetComponent<Rigidbody2D>();
+            rb.bodyType = RigidbodyType2D.Dynamic;
             body = GetComponent<BoxCollider2D>();
             anim = GetComponent<tk2dSpriteAnimator>();
             meshRenderer = GetComponent<MeshRenderer>();
@@ -330,6 +330,15 @@ namespace CompanionMod
                     anim = GetComponent<tk2dSpriteAnimator>();
                     meshRenderer = GetComponent<MeshRenderer>();
                 }
+            }
+
+            try
+            {
+                SetupKnightFx();   // heal and double jump particles
+            }
+            catch (System.Exception e)
+            {
+                CompanionModMain.Say("Companion " + (Slot + 1) + " particles failed: " + e.Message);
             }
 
             attacksRoot = transform.Find("Attacks");
@@ -726,7 +735,7 @@ namespace CompanionMod
 
                 bool ok = gm.IsGameplayScene() && !hero.cState.transitioning;
                 if (!ok) EnterWaiting();
-                else if (waitingForHero && !dead && hero.acceptingInput && gm.gameState == GlobalEnums.GameState.PLAYING)
+                else if (waitingForHero && !dead && (hero.acceptingInput || PlayerPose() != null) && gm.gameState == GlobalEnums.GameState.PLAYING)
                     LeaveWaiting();
             }
 
@@ -765,6 +774,7 @@ namespace CompanionMod
         private void LeaveWaiting()
         {
             Teleport();
+            rb.bodyType = RigidbodyType2D.Dynamic;
             rb.simulated = true;
             meshRenderer.enabled = true;
             waitingForHero = false;
@@ -820,6 +830,7 @@ namespace CompanionMod
             float dt = Time.fixedDeltaTime;
             PlayerData pd = PlayerData.instance;
             UpdateGrounded();
+            TrackFloat();
             Vector2 pos = body.bounds.center;
             Vector2 hp = hero.transform.position;
 
@@ -831,6 +842,15 @@ namespace CompanionMod
 
             if (Vector2.Distance(pos, hp) > (bossMode ? TeleportDistance * 2f : TeleportDistance) * (retreating ? 1.6f : 1f) || pos.y < hp.y - 20f)
             {
+                Teleport();
+                return;
+            }
+
+            // Fell with nothing to land on (the arena's platforms went away, or it stepped off): back to the player.
+            if (NeedsRescue(pos, hp))
+            {
+                nextRescueTime = Time.time + 1f;
+                CompanionModMain.Say("Companion " + (Slot + 1) + " fell out of reach and is brought back.");
                 Teleport();
                 return;
             }
@@ -955,6 +975,7 @@ namespace CompanionMod
                 float dx = tb.center.x - pos.x;
                 float gapX = Mathf.Max(0f, Mathf.Abs(dx) - tb.extents.x);
                 float gapY = Mathf.Max(0f, Mathf.Abs(tb.center.y - pos.y) - tb.extents.y);
+                CheckFutile(gapX, gapY, dt);
 
                 if (gapX > EngageGap) dir = Mathf.Sign(dx);
 
@@ -1033,6 +1054,7 @@ namespace CompanionMod
                 float speed = CurrentRunSpeed(pd);
                 if (target == null && (following || navActive) && Mathf.Abs(hp.x - pos.x) > CatchUpDistance) speed *= 1.25f;
                 if (retreat) speed *= 1.3f;
+                if (StopAtEdge(dir, pos, hp)) dir = 0f;   // void arenas: no walking off an edge
                 rb.velocity = new Vector2(dir * speed, rb.velocity.y);
 
                 // Obstacles: steps, walls, gaps and ledges above.
@@ -2872,7 +2894,8 @@ namespace CompanionMod
             float dist = dashSpeed * dashTime + b.extents.x;
             Vector2 d = new Vector2(dir, 0f);
             return !Physics2D.Raycast(new Vector2(b.center.x, b.center.y), d, dist, TerrainMask)
-                && !Physics2D.Raycast(new Vector2(b.center.x, b.min.y + 0.2f), d, dist, TerrainMask);
+                && !Physics2D.Raycast(new Vector2(b.center.x, b.min.y + 0.2f), d, dist, TerrainMask)
+                && LandingSafe(b, dir);
         }
 
         private void StartDash(float dirSign, bool shadow, bool withDashSlash)
@@ -3130,7 +3153,7 @@ namespace CompanionMod
         {
             if (target != null)
             {
-                bool valid = TargetValid() && (bossMode || Vector2.Distance(TargetBounds().center, hp) <= AggroRadius + 3f);
+                bool valid = TargetValid() && (bossMode || InAggro(hp, TargetBounds().center, 3f));
                 if (valid)
                 {
                     if (bossMode)
@@ -3201,9 +3224,9 @@ namespace CompanionMod
                 else
                 {
                     if (c == ignored && Time.time < ignoreUntil) continue;
-                    if (Vector2.Distance(center, hp) > AggroRadius || dist > ChaseLeash) continue;
+                    if (!InAggro(hp, center, 0f) || !InChase(pos, center, dist)) continue;
                     // Companions spread out: an enemy another companion is already fighting counts as further away.
-                    float score = dist + 5f * CompanionModMain.CountTargeting(hm, this);
+                    float score = dist + 5f * CompanionModMain.CountTargeting(hm, this) + ReachPenalty(center);
                     if (score < normalDist)
                     {
                         normalDist = score;
@@ -3434,6 +3457,7 @@ namespace CompanionMod
             if (mode == Mode.Heal || mode == Mode.Parry || mode == Mode.Barb) { StopFootsteps(); return; }
             if (mode == Mode.Frozen) { PlayClip("Stun"); StopFootsteps(); return; }
             if (mode == Mode.Recoiling) { PlayClip("Recoil"); StopFootsteps(); return; }
+            if (mode == Mode.Normal && !attacking && MirrorPlayerPose()) { StopFootsteps(); return; }
             if (mode == Mode.Dashing) { StopFootsteps(); return; }
             if (mode == Mode.Art) { StopFootsteps(); return; }
             if (mode == Mode.Spell) { StopFootsteps(); return; }
@@ -3441,7 +3465,7 @@ namespace CompanionMod
             if (wallSliding) { PlayClip("Wall Slide"); StopFootsteps(); return; }
             if (attacking) { StopFootsteps(); return; }
 
-            if (!grounded)
+            if (!grounded && !HangingStill)
             {
                 StopFootsteps();
                 if (!IsAnim("Airborne") && !IsAnim("Double Jump") && !IsAnim("Dash To Idle"))

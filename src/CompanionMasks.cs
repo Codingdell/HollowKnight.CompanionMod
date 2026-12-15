@@ -8,7 +8,8 @@ namespace CompanionMod
     // flipped to face left or right) and follows the companion every frame.
     //
     // Each party slot has its own kind of mask, drawn in code: slot 1 Deer (branching antlers), slot 2 Moose
-    // (broad palmate antlers), slot 3 Beetle (a forked horn and curved horns), slot 4 Rhino (one great horn).
+    // (broad palmate antlers), slot 3 Beetle (a forked horn and curved horns), slot 4 Rhino (one great horn),
+    // and the extra Hornet Wasp (two long feelers and a needle).
     public class CompanionMasks : MonoBehaviour
     {
         private const float ShowAfterChange = 4f;     // seconds the row stays after a hit or a heal
@@ -31,8 +32,9 @@ namespace CompanionMod
         private const float TopY = 34f;               // the top of the mask itself (horns go above)
         private const float HalfBody = 13f;           // half the mask's width on the grid
 
-        private static readonly Sprite[] fullMasks = new Sprite[4];
-        private static readonly Sprite[] emptyMasks = new Sprite[4];
+        // The drawn masks, made once each (by style name). Pictures from the masks folder are kept by MaskStyles.
+        private static readonly Dictionary<string, Sprite> fullMasks = new Dictionary<string, Sprite>();
+        private static readonly Dictionary<string, Sprite> emptyMasks = new Dictionary<string, Sprite>();
 
         private CompanionController owner;
         private GameObject root;
@@ -43,7 +45,8 @@ namespace CompanionMod
         private float playerIdle;                     // how long the player has stood still
         private Vector3 lastHeroPos;
         private bool haveHeroPos;
-        private int shownMax = -1, shownKind = -1;
+        private int shownMax = -1;
+        private string shownStyle = "";
 
         private void Awake()
         {
@@ -76,15 +79,21 @@ namespace CompanionMod
                 return;
             }
 
-            int kind = Mathf.Clamp(owner.Slot, 0, 3);
-            if (!EnsureRow(kind)) return;
+            // The companion's chosen mask; if its picture cannot be used, the mask of its slot.
+            string style = CompanionModMain.MaskStyleFor(owner.Slot);
+            Sprite full, empty;
+            if (!GetSprites(style, out full, out empty))
+            {
+                style = MaskStyles.Default(owner.Slot);
+                if (!GetSprites(style, out full, out empty)) return;
+            }
+            if (!EnsureRow(style)) return;
             if (!root.activeSelf) root.SetActive(true);
 
             Vector3 top = owner.HeadPoint;
             float gap = owner.IsHornet ? HeadGap + HornetExtraGap : HeadGap;   // she is taller than the Knight
             root.transform.position = new Vector3(top.x, top.y + gap, top.z - 0.1f);
 
-            Sprite full = fullMasks[kind], empty = emptyMasks[kind];
             for (int i = 0; i < masks.Count; i++)
             {
                 SpriteRenderer sr = masks[i];
@@ -150,15 +159,10 @@ namespace CompanionMod
 
         // Builds the row when the number of masks (or the kind of mask) changed. Returns false when the pictures
         // could not be made.
-        private bool EnsureRow(int kind)
+        private bool EnsureRow(string style)
         {
-            if (fullMasks[kind] == null || emptyMasks[kind] == null)
-            {
-                MakeSprites(kind);
-                if (fullMasks[kind] == null) return false;
-            }
             int max = Mathf.Clamp(owner.MaxHealth, 1, 20);
-            if (root != null && max == shownMax && kind == shownKind) return true;
+            if (root != null && max == shownMax && style == shownStyle) return true;
 
             if (root == null)
             {
@@ -182,16 +186,35 @@ namespace CompanionMod
                 masks.Add(sr);
             }
             shownMax = max;
-            shownKind = kind;
+            shownStyle = style;
             return true;
         }
 
-        private static void MakeSprites(int kind)
+        // The full and the empty picture of a style: drawn in code, or loaded from the masks folder.
+        private static bool GetSprites(string style, out Sprite full, out Sprite empty)
+        {
+            full = null;
+            empty = null;
+            if (style.StartsWith(MaskStyles.FilePrefix, System.StringComparison.Ordinal))
+                return MaskStyles.TryGetPicture(style, out full, out empty);
+
+            int kind = MaskStyles.BuiltInIndex(style);
+            if (kind < 0) return false;
+            if (!fullMasks.TryGetValue(style, out full) || full == null || !emptyMasks.TryGetValue(style, out empty) || empty == null)
+            {
+                MakeSprites(style, kind);
+                fullMasks.TryGetValue(style, out full);
+                emptyMasks.TryGetValue(style, out empty);
+            }
+            return full != null && empty != null;
+        }
+
+        private static void MakeSprites(string style, int kind)
         {
             try
             {
-                fullMasks[kind] = Draw(kind, true);
-                emptyMasks[kind] = Draw(kind, false);
+                fullMasks[style] = Draw(kind, true);
+                emptyMasks[style] = Draw(kind, false);
             }
             catch (System.Exception e)
             {
@@ -287,7 +310,8 @@ namespace CompanionMod
                 case 0: Deer(layer, size); break;
                 case 1: Moose(layer, size); break;
                 case 2: Beetle(layer, size); break;
-                default: Rhino(layer, size); break;
+                case 3: Rhino(layer, size); break;
+                default: Wasp(layer, size); break;
             }
         }
 
@@ -326,6 +350,13 @@ namespace CompanionMod
         {
             Stroke(layer, size, 2.6f, 0.8f, 21, 31, 15, 38, 13, 46, 17, 54);
             Stroke(layer, size, 1.7f, 0.8f, 34, 30, 38, 34, 37, 40);
+        }
+
+        // Two long thin feelers that curve outward, and a short needle in the middle (the extra Hornet).
+        private static void Wasp(byte[] layer, int size)
+        {
+            Both(layer, size, 1.3f, 0.6f, 22, 32, 17, 41, 14, 49, 17, 55);
+            Stroke(layer, size, 1.2f, 0.5f, 28, 33, 28, 42, 28, 50);
         }
 
         // The same horn on both sides of the mask.

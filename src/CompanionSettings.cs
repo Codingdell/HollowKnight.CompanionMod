@@ -15,9 +15,18 @@ namespace CompanionMod
         public int Slot2 = 0;
         public int Slot3 = 0;
         public int Slot4 = 0;
+        public int ExtraHornet = 0;     // 1 = Hornet joins as a fifth companion, on top of the four slots
         public string Skin = "";
         public string Skin2 = "";
         public string Skin3 = "";
         public string Skin4 = "";
+
+        // Health bar mask of each companion (mortal companions). Empty = the slot's own drawn mask, "Deer", "Moose",
+        // "Beetle", "Rhino", "Wasp", or "file:<name>" for a picture in Mods/CompanionMod/masks.
+        public string Mask1 = "";
+        public string Mask2 = "";
+        public string Mask3 = "";
+        public string Mask4 = "";
+        public string MaskExtra = "";   // the extra Hornet
     }
 }

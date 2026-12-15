@@ -5,7 +5,7 @@
     <AssemblyName>CompanionMod</AssemblyName>
     <RootNamespace>CompanionMod</RootNamespace>
     <LangVersion>latest</LangVersion>
-    <Version>1.2.0.0</Version>
+    <Version>1.3.0.0</Version>
     <DebugType>portable</DebugType>
     <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
     <OutputPath>bin\$(Configuration)\</OutputPath>
@@ -53,6 +53,10 @@
     </Reference>
     <Reference Include="UnityEngine.Physics2DModule">
       <HintPath>$(ManagedDir)\UnityEngine.Physics2DModule.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="UnityEngine.ParticleSystemModule">
+      <HintPath>$(ManagedDir)\UnityEngine.ParticleSystemModule.dll</HintPath>
       <Private>false</Private>
     </Reference>
     <Reference Include="UnityEngine.AudioModule">
