@@ -10,6 +10,23 @@ Por padrão os companheiros não morrem: os inimigos só conseguem **atordoá-lo
 
 ---
 
+## Novidades da 1.4.0
+
+> A descrição completa dos recursos abaixo é da versão anterior; a tradução será atualizada aos poucos. A descrição mais recente e completa está no [README em inglês](README.md).
+
+- **Precisa do mod Satchel** (ele desenha o menu). O Lumafly instala junto com o CompanionMod; na instalação manual, instale o Satchel também pelo Lumafly.
+- **Menu novo**, com sete páginas: *Companions* (companheiros), *Appearance* (aparência), *Combat* (combate), *Charms* (amuletos), *Controls* (teclas), *Experimental* e *What's new* (novidades). O teclado e o controle conseguem navegar pelo menu. As configurações antigas e os valores salvos continuam iguais.
+- **Tecla de teletransporte:** **T** (dá para mudar, e também escolher um botão do controle, nenhum por padrão) leva todos os companheiros vivos até você.
+- **Amuletos para cada companheiro:** Quick Slash, Longnail, Mark of Pride, Fragile Strength, Fury of the Fallen, Quick Focus. Um amuleto só funciona enquanto você o tiver; não há limite de espaços.
+- **Página de aparência em duas colunas:** skins dos companheiros à esquerda, máscaras da barra de vida à direita, com imagens pequenas de prévia.
+- **Controles deslizantes:** dano dos companheiros (de 25% a 500%), vida dos inimigos (de 100% a 1000%), tempo de cura total (de 1 a 60 segundos, padrão 7).
+- **Aparo perfeito:** nova opção em "Aparo dos companheiros": *Perfect*: todo golpe inimigo que acertaria é aparado.
+- **A máscara padrão da barra de vida é a do próprio Hollow Knight** (lida da interface do jogo). As máscaras de Cervo, Alce, Besouro, Rinoceronte e Vespa continuam disponíveis; cópias em PNG delas são salvas em `Mods/CompanionMod/masks/` para você desenhar a sua.
+- **Página Experimental**, para o que ainda não está pronto. Por enquanto tem o **Regret**, um duelista original com sabre (sprites feitos à mão). Ele vem **desligado**; pode ser refeito, mudado ou removido depois, e pode dar problemas.
+- **Página What's new:** a lista de todas as versões, da 1.0.0 até esta, com o estado de cada uma.
+
+---
+
 ## O que ele faz
 
 **Visual e som**
@@ -57,6 +74,7 @@ Por padrão os companheiros não morrem: os inimigos só conseguem **atordoá-lo
 ## Requisitos
 
 - Hollow Knight 1.5.78.11833 com a Modding API (o Lumafly instala).
+- **Satchel** (desenha o menu). O Lumafly instala para você; na instalação manual, adicione-o também pelo Lumafly.
 - **O Custom Knight é opcional, mas é necessário para dar ao companheiro uma skin própria.** Sem ele, o companheiro usa a mesma skin que você e o menu de skin só oferece *Como o jogador*. Todo o resto funciona sem ele.
 
 ---
