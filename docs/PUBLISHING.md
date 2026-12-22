@@ -58,7 +58,7 @@ If the modlinks repository's own instructions or the format differ from what is 
 
 ## Updating later
 1. Raise the version in `src/Class1.cs` (`GetVersion`), in `CompanionMod.csproj` and in the entry, for example `1.2.0.0`.
-2. Build, make a new zip, new GitHub release (`v1.2.0`).
+2. Build, make a new zip, new GitHub release. Name it by the short version (for 1.4.0: tag `v1.4.0`, title `CompanionMod 1.4.0`, modlinks pull request `Update CompanionMod to 1.4.0`). Only `<Version>` in the entry and `GetVersion()` use four numbers (1.4.0.0).
 3. Open another pull request that changes `<Version>`, `<Link>` and the SHA256 in your existing entry (find the `CompanionMod` entry in `ModLinks.xml` and edit those three values; do not add a second entry).
 
 ## Before you post it, a short checklist

@@ -255,6 +255,7 @@ namespace CompanionMod
         // Called every frame from LateUpdate.
         private void UpdateKnightFx()
         {
+            LogDoubleJump();
             if (healFx.Count == 0 && wingFx.Count == 0) return;
             float now = Time.time;
 
@@ -281,6 +282,58 @@ namespace CompanionMod
                 if (now < fxHide[i].At) continue;
                 if (fxHide[i].Target != null) fxHide[i].Target.SetActive(false);
                 fxHide.RemoveAt(i);
+            }
+        }
+
+        // A look at what is drawn while a companion double jumps (the first few times): every visible renderer under it,
+        // and any other companion standing in the same place. Written to the ModLog, to find what draws a second body.
+        private static int doubleJumpLogged;
+        private bool doubleJumpSeen;
+        private float doubleJumpLogAt = -1f;
+
+        private void LogDoubleJump()
+        {
+            if (!doubleJumping)
+            {
+                doubleJumpSeen = false;
+                doubleJumpLogAt = -1f;
+                return;
+            }
+            if (!doubleJumpSeen)
+            {
+                doubleJumpSeen = true;
+                if (doubleJumpLogged < 6) doubleJumpLogAt = Time.time + 0.12f;
+            }
+            if (doubleJumpLogAt < 0f || Time.time < doubleJumpLogAt) return;
+            doubleJumpLogAt = -1f;
+            doubleJumpLogged++;
+            try
+            {
+                var sb = new System.Text.StringBuilder();
+                sb.Append("Double jump look, companion ").Append(Slot + 1).Append(IsHornet ? " (Hornet)" : (IsRegret ? " (Regret)" : " (Knight clone)"));
+                sb.Append(" at ").Append(transform.position.x.ToString("0.0")).Append(",").Append(transform.position.y.ToString("0.0")).Append(". Visible:");
+                foreach (Renderer r in GetComponentsInChildren<Renderer>(false))
+                {
+                    if (r == null || !r.enabled || !r.gameObject.activeInHierarchy) continue;
+                    string path = r.gameObject.name;
+                    for (Transform p = r.transform.parent; p != null && p != transform; p = p.parent) path = p.name + "/" + path;
+                    string collection = "";
+                    tk2dBaseSprite sprite = r.GetComponent<tk2dBaseSprite>();
+                    if (sprite != null && sprite.Collection != null) collection = " [" + sprite.Collection.spriteCollectionName + "]";
+                    sb.Append(" | ").Append(path).Append(" ").Append(r.GetType().Name).Append(collection)
+                      .Append(" ").Append(r.bounds.size.x.ToString("0.0")).Append("x").Append(r.bounds.size.y.ToString("0.0"));
+                }
+                foreach (CompanionController other in CompanionModMain.Party)
+                {
+                    if (other == null || other == this) continue;
+                    if (Vector2.Distance(other.transform.position, transform.position) < 0.4f)
+                        sb.Append(" | another companion is in the same place: ").Append(other.Slot + 1);
+                }
+                CompanionModMain.Say(sb.ToString());
+            }
+            catch (System.Exception e)
+            {
+                CompanionModMain.Say("Double jump look failed: " + e.Message);
             }
         }
 

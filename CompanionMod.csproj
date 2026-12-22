@@ -5,7 +5,7 @@
     <AssemblyName>CompanionMod</AssemblyName>
     <RootNamespace>CompanionMod</RootNamespace>
     <LangVersion>latest</LangVersion>
-    <Version>1.3.0.0</Version>
+    <Version>1.4.0.0</Version>
     <DebugType>portable</DebugType>
     <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
     <OutputPath>bin\$(Configuration)\</OutputPath>
@@ -63,10 +63,29 @@
       <HintPath>$(ManagedDir)\UnityEngine.AudioModule.dll</HintPath>
       <Private>false</Private>
     </Reference>
+    <Reference Include="Newtonsoft.Json">
+      <HintPath>$(ManagedDir)\Newtonsoft.Json.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="UnityEngine.UI">
+      <HintPath>$(ManagedDir)\UnityEngine.UI.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <!-- Satchel (BetterMenus) draws the menu. It must be installed (Lumafly installs it as a dependency). -->
+    <Reference Include="Satchel">
+      <HintPath>$(ManagedDir)\Mods\Satchel\Satchel.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
     <Reference Include="UnityEngine.InputLegacyModule">
       <HintPath>$(ManagedDir)\UnityEngine.InputLegacyModule.dll</HintPath>
       <Private>false</Private>
     </Reference>
+  </ItemGroup>
+
+  <!-- Regret's sprites (the Regret companion). Read from the DLL itself, nothing to install. -->
+  <ItemGroup>
+    <EmbeddedResource Include="Resources\regret_atlas.png" LogicalName="CompanionMod.regret_atlas.png" />
+    <EmbeddedResource Include="Resources\regret_atlas.txt" LogicalName="CompanionMod.regret_atlas.txt" />
   </ItemGroup>
 
   <!-- Copies the finished DLL into the game's Mods folder so a build can be tested straight away. -->

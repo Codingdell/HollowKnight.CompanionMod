@@ -135,12 +135,10 @@ namespace CompanionMod
 
         private const int TerrainMask = (1 << 8) | (1 << 25);
         private const int WallMask = 1 << 8;
-        private const int EnemyMask = 1 << 11;
         private const int EnemyLayer = 11;
 
         private static readonly FieldInfo SlashAngleField =
             typeof(NailSlash).GetField("slashAngle", BindingFlags.NonPublic | BindingFlags.Instance);
-        private static readonly Collider2D[] ScanBuffer = new Collider2D[48];
         private static readonly Collider2D[] PogoBuffer = new Collider2D[24];
         private static readonly List<Collider2D> ColliderBuffer = new List<Collider2D>();
         private static readonly List<SpellKind> SpellOptions = new List<SpellKind>();
@@ -311,6 +309,7 @@ namespace CompanionMod
             rb.bodyType = RigidbodyType2D.Dynamic;
             body = GetComponent<BoxCollider2D>();
             anim = GetComponent<tk2dSpriteAnimator>();
+            KnightClipDump.Write(anim);   // knight-clips.txt, once
             meshRenderer = GetComponent<MeshRenderer>();
             rootAudio = GetComponent<AudioSource>();
             attacksRoot = transform.Find("Attacks");
@@ -329,6 +328,22 @@ namespace CompanionMod
                     GetComponent<tk2dSpriteAnimator>().enabled = true;
                     anim = GetComponent<tk2dSpriteAnimator>();
                     meshRenderer = GetComponent<MeshRenderer>();
+                }
+            }
+
+            if (IsRegret)
+            {
+                try
+                {
+                    SetupRegret();   // hides the Knight's picture and draws Regret's frames instead
+                }
+                catch (System.Exception e)
+                {
+                    CompanionModMain.Say("Regret setup failed, using the Knight's look: " + e);
+                    IsRegret = false;
+                    if (regretVisual != null) Destroy(regretVisual);
+                    regretSr = null;
+                    if (meshRenderer != null) meshRenderer.forceRenderingOff = false;
                 }
             }
 
@@ -392,6 +407,7 @@ namespace CompanionMod
             dashTime = ReadHeroField("DASH_TIME", 0.25f);
             dashCooldown = ReadHeroField("DASH_COOLDOWN", 0.6f);
             if (IsHornet) ApplyHornetStats();
+            if (IsRegret) ApplyRegretBody();
             shadowCooldown = ReadHeroField("SHADOW_DASH_COOLDOWN", 1.5f);
             doubleJumpSteps = ReadHeroField("DOUBLE_JUMP_STEPS", 9);
             wallSlideFloor = ReadHeroField("WALLSLIDE_SPEED", -8f);
@@ -467,7 +483,7 @@ namespace CompanionMod
         private float CurrentRunSpeed(PlayerData pd)
         {
             float speed = BaseRunSpeed(pd);
-            return IsHornet ? speed * HornetSpeed : speed;
+            return IsHornet ? speed * HornetSpeed : (IsRegret && RegretInFight() ? speed * RegretFightSpeed : speed);   // Regret is only faster in a fight
         }
 
         private float BaseRunSpeed(PlayerData pd)
@@ -734,9 +750,19 @@ namespace CompanionMod
                 }
 
                 bool ok = gm.IsGameplayScene() && !hero.cState.transitioning;
-                if (!ok) EnterWaiting();
-                else if (waitingForHero && !dead && (hero.acceptingInput || PlayerPose() != null) && gm.gameState == GlobalEnums.GameState.PLAYING)
-                    LeaveWaiting();
+                if (!ok)
+                {
+                    settleStart = -1f;
+                    EnterWaiting();
+                }
+                else
+                {
+                    if (settleStart < 0f) settleStart = Time.time;
+                    // 1.3.1: companions come out when the player is standing (not while he is still dropping into the room).
+                    if (waitingForHero && !dead && (hero.acceptingInput || PlayerPose() != null) && gm.gameState == GlobalEnums.GameState.PLAYING &&
+                        HeroSettled())
+                        LeaveWaiting();
+                }
             }
 
             if (waitingForHero) return;
@@ -745,6 +771,7 @@ namespace CompanionMod
                 meshRenderer.enabled = true;   // the death animation plays (see StepDeath)
                 return;
             }
+            TrackResting();
             UpdateAnimation();
             UpdateBlink();
         }
@@ -779,6 +806,20 @@ namespace CompanionMod
             meshRenderer.enabled = true;
             waitingForHero = false;
             PlayAnim("Idle");
+            LogRelease();
+        }
+
+        // The teleport key: put this companion next to the player. Skipped when it is dead or not in the world.
+        internal bool BringToPlayer()
+        {
+            if (dead || waitingForHero || hero == null) return false;
+            CancelHeal();
+            CancelCurrentAttack();
+            EndParry();
+            retreating = false;
+            retreatArrived = false;
+            Teleport();
+            return true;
         }
 
         private void Teleport()
@@ -802,7 +843,7 @@ namespace CompanionMod
             float away = 1.2f + Rank * 1.1f;
             RaycastHit2D wall = Physics2D.Raycast(new Vector2(hp.x, hp.y), new Vector2(side, 0f), away + 0.5f, TerrainMask);
             if (wall.collider != null) away = Mathf.Max(0.2f, wall.distance - 0.6f);
-            Vector3 p = new Vector3(hp.x + side * away, hp.y + 0.3f, hp.z + 0.01f);
+            Vector3 p = SafeSpot(hp, side, away);   // 1.3.1: needs ground under it, else nearer the player
             transform.position = p;
             rb.position = new Vector2(p.x, p.y);
             rb.velocity = Vector2.zero;
@@ -818,6 +859,7 @@ namespace CompanionMod
             ResetWallState();
             stuckTimer = 0f;
             lastJumpTime = -10f;
+            fallSince = -1f;
         }
 
         // Physics step.
@@ -825,7 +867,14 @@ namespace CompanionMod
         {
             if (waitingForHero || hero == null) return;
             GameManager gm = GameManager.instance;
-            if (gm == null || gm.gameState != GlobalEnums.GameState.PLAYING) return;
+            if (gm == null) return;
+            if (gm.gameState != GlobalEnums.GameState.PLAYING)
+            {
+                // 1.3.1: the body still falls and lands while the game is entering a room or in a cutscene, so the
+                // ground check goes on, or the pose would stay at whatever it was before.
+                if (!dead) UpdateGrounded();
+                return;
+            }
 
             float dt = Time.fixedDeltaTime;
             PlayerData pd = PlayerData.instance;
@@ -840,8 +889,16 @@ namespace CompanionMod
                 return;
             }
 
+            if (TrackFall(hp)) return;   // 1.3.1: falling for far too long
+
             if (Vector2.Distance(pos, hp) > (bossMode ? TeleportDistance * 2f : TeleportDistance) * (retreating ? 1.6f : 1f) || pos.y < hp.y - 20f)
             {
+                if (pos.y < hp.y - 20f && Time.time >= nextRescueTime)
+                {
+                    nextRescueTime = Time.time + 1f;
+                    CompanionModMain.Say("Companion " + (Slot + 1) + " is " + (hp.y - pos.y).ToString("0") + " units below the player and is brought back: companion at " +
+                                         pos + ", player at " + hp + ".");
+                }
                 Teleport();
                 return;
             }
@@ -863,7 +920,7 @@ namespace CompanionMod
                 if (modeTimer <= 0f)
                 {
                     mode = Mode.Recoiling;
-                    modeTimer = recoilDuration;
+                    modeTimer = IsRegret ? recoilDuration * RegretStunRecoil : recoilDuration;
                 }
                 return;
             }
@@ -3111,7 +3168,9 @@ namespace CompanionMod
             Vector2 origin = new Vector2(b.center.x, b.min.y + 0.03f);
             Vector2 size = new Vector2(b.size.x * 0.8f, 0.06f);
             RaycastHit2D hit = Physics2D.BoxCast(origin, size, 0f, Vector2.down, 0.1f, TerrainMask);
-            grounded = hit.collider != null && rb.velocity.y <= 0.5f && Time.time - lastJumpTime > 0.12f;
+            rawGrounded = hit.collider != null && rb.velocity.y <= 0.5f && Time.time - lastJumpTime > 0.12f;
+            // 1.3.1: standing still on the ground counts as grounded even when the cast above misses it (see TrackResting)
+            grounded = rawGrounded || (restingOnGround && rb.velocity.y < 0.3f && Time.time - lastJumpTime > 0.12f);
             if (grounded && !wasGrounded) OnLanded();
         }
 
@@ -3356,8 +3415,9 @@ namespace CompanionMod
             attackStart = Time.time;
             pogoDone = false;
             attacking = true;
-            attackEnd = Time.time + attackDuration;
-            nextAttackTime = Time.time + attackCooldown;
+            float swingSpeed = CompanionCharms.Active(Slot, CompanionCharms.QuickSlash) ? 1.32f : 1f;   // Quick Slash
+            attackEnd = Time.time + attackDuration / swingSpeed;
+            nextAttackTime = Time.time + attackCooldown / swingSpeed;
             turnPending = false;
             currentSlash = s;
 
@@ -3368,10 +3428,21 @@ namespace CompanionMod
                 var damageVariable = fsm.FsmVariables.FindFsmInt("damageDealt");
                 if (directionVariable != null) directionVariable.Value = direction;
                 if (damageVariable != null)
-                    damageVariable.Value = PlayerData.instance.nailDamage * (Time.time < riposteUntil ? 2 : 1);   // a riposte after a parry hits twice as hard
+                    damageVariable.Value = Mathf.RoundToInt(PlayerData.instance.nailDamage * (Time.time < riposteUntil ? (IsRegret ? RegretRiposte : 2f) : 1f) * NailCharmDamage());   // a riposte after a parry hits twice as hard (Regret: three times)
             }
 
+            // Longnail and Mark of Pride make the slash reach further. The slash goes back to its own size before every
+            // swing, so the bonus never builds up.
+            Vector3 baseScale;
+            if (!slashBaseScale.TryGetValue(s, out baseScale))
+            {
+                baseScale = s.transform.localScale;
+                slashBaseScale[s] = baseScale;
+            }
+            s.transform.localScale = baseScale;
             s.StartSlash();
+            float reach = SlashReach();
+            if (reach > 1.001f) s.transform.localScale = s.transform.localScale * reach;
             if (SlashAngleField != null) SlashAngleField.SetValue(s, 45f);
             PlayAnim(clip);
             if (IsHornet) HornetOnSlash(kind);
@@ -3381,6 +3452,39 @@ namespace CompanionMod
         {
             if (attacking && currentSlash != null) currentSlash.CancelAttack();
             attacking = false;
+        }
+
+        private readonly Dictionary<NailSlash, Vector3> slashBaseScale = new Dictionary<NailSlash, Vector3>();
+
+        // Slash reach from Longnail (+15%) and Mark of Pride (+25%); both together are +40%.
+        private float SlashReach()
+        {
+            float bonus = 0f;
+            if (CompanionCharms.Active(Slot, CompanionCharms.Longnail)) bonus += 0.15f;
+            if (CompanionCharms.Active(Slot, CompanionCharms.MarkOfPride)) bonus += 0.25f;
+            float reach = 1f + bonus;
+            return IsRegret ? reach * RegretReach : reach;
+        }
+
+        // Damage multiplier of a nail slash from Fragile Strength (+50%) and Fury of the Fallen (+75% at 1 mask).
+        private float NailCharmDamage()
+        {
+            float f = 1f;
+            if (CompanionCharms.Active(Slot, CompanionCharms.Strength)) f *= 1.5f;
+            if (CompanionCharms.Active(Slot, CompanionCharms.Fury) && MortalMode && Health == 1) f *= 1.75f;
+            if (IsRegret) f *= RegretBaseDamage;   // the saber hits a little lighter
+            return f;
+        }
+
+        // Whether an enemy hit would hurt in the current mode (some moves cannot be interrupted).
+        private bool HitCanLand()
+        {
+            if (mode == Mode.Dashing) return !dashShadow;
+            // Like the Knight, the dive cannot be interrupted.
+            if (mode == Mode.Spell) return spellKind != SpellKind.Quake;
+            // Only the charge can be interrupted. Once the companion is flying it plows through enemies.
+            if (mode == Mode.SuperDash) return sdPhase == SdPhase.Charge;
+            return mode == Mode.Normal || mode == Mode.Art || mode == Mode.Heal || mode == Mode.Parry || mode == Mode.Barb;
         }
 
         // Stagger.
@@ -3393,22 +3497,10 @@ namespace CompanionMod
                 OnParried(attackerOnRight);   // the guard is up: nothing happens to the companion
                 return false;
             }
-            if (mode == Mode.Dashing)
+            if (!HitCanLand()) return false;
+            if (CompanionModMain.PerfectParry)
             {
-                if (dashShadow) return false;
-            }
-            else if (mode == Mode.Spell)
-            {
-                // Like the Knight, the dive cannot be interrupted.
-                if (spellKind == SpellKind.Quake) return false;
-            }
-            else if (mode == Mode.SuperDash)
-            {
-                // Only the charge can be interrupted. Once the companion is flying it plows through enemies.
-                if (sdPhase != SdPhase.Charge) return false;
-            }
-            else if (mode != Mode.Normal && mode != Mode.Art && mode != Mode.Heal && mode != Mode.Parry && mode != Mode.Barb)
-            {
+                PerfectParryHit(attackerOnRight);   // "Perfect" parry setting: the hit is parried, nothing is interrupted
                 return false;
             }
 
@@ -3430,11 +3522,12 @@ namespace CompanionMod
                 ? new Vector2(-recoilVelocity, recoilVelocity * 0.5f)
                 : new Vector2(recoilVelocity, recoilVelocity * 0.5f);
 
+            float freeze = IsRegret ? freezeTime * RegretStunFreeze : freezeTime;   // Regret is stunned much longer
             mode = Mode.Frozen;
-            modeTimer = freezeTime;
+            modeTimer = freeze;
             rb.velocity = Vector2.zero;
             rb.gravityScale = 0f;
-            invulUntil = Time.time + freezeTime + invulTime;
+            invulUntil = Time.time + freeze + invulTime;
 
             if (sTakeHit != null && !IsHornet) sTakeHit.Play();
             HornetSay("hurt");
@@ -3465,7 +3558,7 @@ namespace CompanionMod
             if (wallSliding) { PlayClip("Wall Slide"); StopFootsteps(); return; }
             if (attacking) { StopFootsteps(); return; }
 
-            if (!grounded && !HangingStill)
+            if (!grounded && !HangingStill && !restingOnGround)
             {
                 StopFootsteps();
                 if (!IsAnim("Airborne") && !IsAnim("Double Jump") && !IsAnim("Dash To Idle"))

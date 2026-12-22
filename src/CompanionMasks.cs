@@ -191,14 +191,22 @@ namespace CompanionMod
         }
 
         // The full and the empty picture of a style: drawn in code, or loaded from the masks folder.
-        private static bool GetSprites(string style, out Sprite full, out Sprite empty)
+        internal static bool GetSprites(string style, out Sprite full, out Sprite empty)
         {
             full = null;
             empty = null;
             if (style.StartsWith(MaskStyles.FilePrefix, System.StringComparison.Ordinal))
                 return MaskStyles.TryGetPicture(style, out full, out empty);
 
-            int kind = MaskStyles.BuiltInIndex(style);
+            int kind;
+            if (style == MaskStyles.Plain)
+            {
+                // Hollow Knight's own mask from the game's HUD; until it is found, the plain drawn one (kept under its own name).
+                if (MaskStyles.TryGetHudMask(out full, out empty)) return true;
+                style = MaskStyles.Plain + " (drawn)";
+                kind = PlainKind;
+            }
+            else kind = MaskStyles.BuiltInIndex(style);
             if (kind < 0) return false;
             if (!fullMasks.TryGetValue(style, out full) || full == null || !emptyMasks.TryGetValue(style, out empty) || empty == null)
             {
@@ -303,10 +311,13 @@ namespace CompanionMod
 
         // ------------------------------------------------------------ horns
 
+        private const int PlainKind = 100;            // the plain Hollow Knight mask: no horns
+
         private static void DrawHorns(byte[] layer, int size, int kind)
         {
             switch (kind)
             {
+                case PlainKind: break;
                 case 0: Deer(layer, size); break;
                 case 1: Moose(layer, size); break;
                 case 2: Beetle(layer, size); break;

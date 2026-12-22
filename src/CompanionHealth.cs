@@ -11,7 +11,6 @@ namespace CompanionMod
         private const float DodgeRange = 3.2f;       // enemy attacks closer than this are dodged (a bit more in the Radiance fight)
         private const float DodgeChance = 0.75f;
         private const float DodgeCooldown = 1.1f;
-        private const float FullHealTime = 7f;       // seconds to heal from no masks to all masks in one focus
         private const float HealCooldown = 1.2f;
         private const float HealSafeRange = 8f;      // nothing dangerous this close while healing
         private const float HealMaxPlayerDistance = 10f;
@@ -91,7 +90,8 @@ namespace CompanionMod
         {
             if (!MortalMode || dead) return;
             if (MaxHealth <= 0) ResetHealth();
-            Health = Mathf.Max(0, Health - Mathf.Max(1, damage));
+            int lost = Mathf.Max(1, damage);
+            Health = Mathf.Max(0, Health - lost);
             FlashMasks();
             CompanionModMain.Say("Companion " + (Slot + 1) + " was hit: " + Health + "/" + MaxHealth + " masks.");
             if (Health <= 0) Die();
@@ -286,10 +286,16 @@ namespace CompanionMod
             PlayAnim("Idle");
         }
 
-        // Time for one mask, so that a full heal takes FullHealTime whatever the number of masks is.
+        // Time for one mask, so that a full heal takes the "Heal time" of the menu (7 seconds by default) whatever the
+        // number of masks is.
         private float HealStep
         {
-            get { return FullHealTime / Mathf.Max(1, MaxHealth); }
+            get
+            {
+                float full = Mathf.Clamp(CompanionModMain.Cfg.HealSeconds, 1, 60);
+                if (CompanionCharms.Active(Slot, CompanionCharms.QuickFocus)) full *= 0.66f;   // Quick Focus
+                return full / (float)Mathf.Max(1, MaxHealth);
+            }
         }
 
         // Stops a focus (a hit, a fall, a scene change).

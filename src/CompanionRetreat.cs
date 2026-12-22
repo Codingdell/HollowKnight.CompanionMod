@@ -18,11 +18,6 @@ namespace CompanionMod
         private bool retreating, retreatArrived;
         private float retreatDir, retreatFromX, retreatStart, nextRetreatCheck, noRetreatUntil;
 
-        internal bool Retreating
-        {
-            get { return retreating; }
-        }
-
         // Returns true while the companion is retreating (it then ignores targets and follows retreatDir).
         private bool UpdateRetreat(Vector2 pos, Vector2 hp)
         {

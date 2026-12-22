@@ -60,7 +60,7 @@ namespace CompanionMod
                 {
                     foreach (string dir in Directory.GetDirectories(root))
                     {
-                        if (File.Exists(Path.Combine(dir, "Knight.png"))) names.Add(Path.GetFileName(dir));
+                        if (FindSkinFile(dir, "Knight") != null) names.Add(Path.GetFileName(dir));
                     }
                 }
             }
@@ -70,6 +70,26 @@ namespace CompanionMod
             }
             names.Sort(System.StringComparer.OrdinalIgnoreCase);
             return names.ToArray();
+        }
+
+        // 1.3.1: the path of "<stem>.png" in a skin folder, whatever its capital letters ("knight.png" is found on Linux and
+        // macOS too, where file names are case-sensitive). Null when the folder has no such file.
+        internal static string FindSkinFile(string dir, string stem)
+        {
+            try
+            {
+                string exact = Path.Combine(dir, stem + ".png");
+                if (File.Exists(exact)) return exact;
+                foreach (string file in Directory.GetFiles(dir, "*.png"))
+                {
+                    if (string.Equals(Path.GetFileNameWithoutExtension(file), stem, System.StringComparison.OrdinalIgnoreCase))
+                        return file;
+                }
+            }
+            catch (System.Exception)
+            {
+            }
+            return null;
         }
 
         // Frees the loaded skin textures (when the party is rebuilt) so edited skin files are read again.
@@ -225,8 +245,8 @@ namespace CompanionMod
             {
                 foreach (string stem in NameStems)
                 {
-                    string path = Path.Combine(dir, stem + ".png");
-                    if (File.Exists(path)) files[stem] = path;
+                    string path = FindSkinFile(dir, stem);
+                    if (path != null) files[stem] = path;
                 }
                 CompanionModMain.Say("Companion " + (Slot + 1) + " skin '" + skin + "': " + files.Count + " texture files (" +
                                      string.Join(", ", new List<string>(files.Keys).ToArray()) + ").");

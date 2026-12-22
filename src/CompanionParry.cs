@@ -25,7 +25,7 @@ namespace CompanionMod
 
         private float nextParryTime, parryStart, parryEnd, parryRecoverEnd, parryGraceUntil, riposteUntil;
         private bool parryInWindow, riposteQueued;
-        private int parryChain, parrySuccesses;
+        private int parryChain, parrySuccesses, perfectParries;
 
         private static AudioClip tinkClip;
         private static bool tinkSearched;
@@ -39,9 +39,9 @@ namespace CompanionMod
         // How many hits in a row this guard can take. 0 = it cannot parry this time.
         private int RollParryChain()
         {
-            float none = IsHornet ? 0.08f : 0.20f;
-            float one = IsHornet ? 0.22f : 0.40f;
-            float two = IsHornet ? 0.30f : 0.25f;
+            float none = IsHornet ? 0.08f : (IsRegret ? 0.05f : 0.20f);
+            float one = IsHornet ? 0.22f : (IsRegret ? 0.30f : 0.40f);
+            float two = IsHornet ? 0.30f : (IsRegret ? 0.30f : 0.25f);
             float r = Random.value;
             if (r < none) return 0;
             r -= none;
@@ -64,7 +64,7 @@ namespace CompanionMod
             Vector2 where;
             if (!FindThreat(pos, range, AttackLayerMask, out where)) return false;
 
-            float chance = Mathf.Min(0.9f, (IsHornet ? ParryChanceHornet : ParryChance) * factor);
+            float chance = Mathf.Min(0.9f, (IsHornet ? ParryChanceHornet : (IsRegret ? RegretParryChance : ParryChance)) * factor);
             int chain = Random.value > chance ? 0 : RollParryChain();
             if (chain <= 0)
             {
@@ -80,7 +80,7 @@ namespace CompanionMod
             parryChain = chain;
             parrySuccesses = 0;
             parryStart = now;
-            parryEnd = now + (IsHornet ? ParryWindow * 1.3f : ParryWindow);
+            parryEnd = now + (IsHornet || IsRegret ? ParryWindow * 1.3f : ParryWindow);
             rb.velocity = new Vector2(0f, rb.velocity.y);
             StopFootsteps();
             PlayAnim(IsHornet ? "Parry" : "Slash");   // the nail swing for the Knight, the counter stance for Hornet
@@ -142,6 +142,7 @@ namespace CompanionMod
 
             parrySuccesses++;
             parryChain--;
+            RegretParryHeal();
             CompanionModMain.Say("Companion " + (Slot + 1) + " parried an attack (" + parrySuccesses + " so far" +
                                  (parryChain > 0 && parryChain < 50 ? ", can take " + parryChain + " more" : "") + ").");
 
@@ -153,6 +154,34 @@ namespace CompanionMod
                 return;
             }
             FinishParry();
+        }
+
+        // The "Perfect" parry setting: an enemy hit that would land is parried instead. The companion is not staggered and
+        // keeps doing what it was doing; there is a spark and a tink, the rest of that attack does nothing, and a riposte
+        // follows when the companion is free to swing.
+        private void PerfectParryHit(bool attackerOnRight)
+        {
+            float now = Time.time;
+            Vector3 c = body.bounds.center;
+            int dir = attackerOnRight ? 1 : -1;
+            if (mode == Mode.Normal && !attacking) Face(attackerOnRight);
+            PlayFx("Counter Flash", "Hornet Flash", c + new Vector3(dir * 0.9f, 0.2f, 0f), dir, 1.2f, 0f, 0f);
+
+            AudioClip tink = TinkClip();
+            if (tink != null) PlayOnce(tink);
+            HornetSay("parry");
+
+            parryGraceUntil = now + ParryGrace;
+            if (!attacking)
+            {
+                riposteUntil = now + RiposteTime;
+                riposteQueued = true;
+            }
+
+            perfectParries++;
+            RegretParryHeal();
+            if (perfectParries <= 3 || perfectParries % 10 == 0)
+                CompanionModMain.Say("Companion " + (Slot + 1) + " parried an attack perfectly (" + perfectParries + " so far).");
         }
 
         // The slash that answers a parry (started from the normal update, not from the physics callback of the hit).

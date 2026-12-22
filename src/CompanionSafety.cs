@@ -160,5 +160,155 @@ namespace CompanionMod
             if (DashPathClear(body.bounds, toward)) return toward;
             return -toward;
         }
+
+        // ---------------------------------------------------------------- 1.3.1: companions that keep falling
+
+        // Reported on a new game: the companions "won't stop falling" in the first room. The cause could not be seen from the
+        // report, so this is a set of safeguards that hold whatever the cause is, and a log line that shows it next time:
+        //  - companions come out when the player is standing (or hanging on a wall) or has the floor a few units below him,
+        //    not while he is still high up in a drop into the room (after 6 seconds they come out anyway);
+        //  - they are put down where there is ground, not over a gap;
+        //  - one that has been falling for 5 seconds while the player stands, or 15 seconds whatever he does, is brought back;
+        // The Radiance arenas keep their own rescue and are not touched by the last point.
+        private const float SettleLimit = 6f;
+        private const float FallRescueSeconds = 5f;
+        private const float FallRescueMax = 15f;
+
+        private float settleStart = -1f;
+        private float fallSince = -1f;
+        private bool fallLogged;
+
+        private bool HeroSettled()
+        {
+            if (hero.cState.onGround || hero.cState.wallSliding) return true;
+            if (PlayerPose() != null) return true;
+            // Still in the air but the floor is a few units below: they come out now and land with him, so a long drop into
+            // a room does not keep them hidden until he lands.
+            if (Physics2D.Raycast(hero.transform.position, Vector2.down, 4f, TerrainMask).collider != null) return true;
+            return settleStart >= 0f && Time.time - settleStart > SettleLimit;
+        }
+
+        // Behind the player as before, but only where there is ground a few units down; otherwise nearer, and in the end
+        // at the player's own spot.
+        private Vector3 SafeSpot(Vector3 hp, float side, float away)
+        {
+            float[] tries = { away, away * 0.5f, 0.3f };
+            for (int i = 0; i < tries.Length; i++)
+            {
+                float x = hp.x + side * tries[i];
+                RaycastHit2D ground = Physics2D.Raycast(new Vector2(x, hp.y + 0.3f), Vector2.down, 4f, TerrainMask);
+                if (ground.collider != null) return new Vector3(x, hp.y + 0.3f, hp.z + 0.01f);
+            }
+            return new Vector3(hp.x, hp.y + 0.3f, hp.z + 0.01f);
+        }
+
+        // True when the companion was brought back, and the rest of the physics step is skipped.
+        private bool TrackFall(Vector2 hp)
+        {
+            bool falling = mode == Mode.Normal && !attacking && !grounded && !wallSliding && rb.velocity.y < -3f;
+            if (!falling)
+            {
+                fallSince = -1f;
+                fallLogged = false;
+                return false;
+            }
+            if (fallSince < 0f)
+            {
+                fallSince = Time.time;
+                return false;
+            }
+
+            float t = Time.time - fallSince;
+            if (t > 2.5f && !fallLogged)
+            {
+                fallLogged = true;
+                LogFall(t, hp);
+            }
+            if (VoidScene) return false;
+
+            bool playerStanding = hero.cState.onGround;
+            if (!((playerStanding && t > FallRescueSeconds) || t > FallRescueMax)) return false;
+
+            nextRescueTime = Time.time + 1f;
+            CompanionModMain.Say("Companion " + (Slot + 1) + " had been falling for " + t.ToString("0.0") + " s and is brought back.");
+            Teleport();
+            return true;
+        }
+
+        private void LogFall(float t, Vector2 hp)
+        {
+            GameManager gm = GameManager.instance;
+            Rigidbody2D hrb = hero.GetComponent<Rigidbody2D>();
+            Vector2 c = body.bounds.center;
+            RaycastHit2D below = Physics2D.Raycast(new Vector2(c.x, body.bounds.min.y), Vector2.down, 80f, TerrainMask);
+            CompanionModMain.Say("Companion " + (Slot + 1) + (IsHornet ? " (Hornet)" : "") + " has been falling for " + t.ToString("0.0") +
+                                 " s in " + (gm != null ? gm.sceneName : "?") + ": at " + c + ", speed " + rb.velocity.y.ToString("0.0") +
+                                 ", gravity " + rb.gravityScale.ToString("0.00") + ", simulated " + rb.simulated + ", body " + rb.bodyType +
+                                 ", ground below " + (below.collider != null ? below.distance.ToString("0.0") + " (" + below.collider.name + ")" : "none within 80") +
+                                 ". Player at " + hp + ", on ground " + hero.cState.onGround + ", transitioning " + hero.cState.transitioning +
+                                 ", accepting input " + hero.acceptingInput + ", speed " + (hrb != null ? hrb.velocity.y.ToString("0.0") : "?") + ".");
+        }
+
+        // Reported with a picture: companions standing on the floor in their fall pose. The pose comes from the "grounded"
+        // flag, which is set in the physics step; when that flag is wrong (or not updated) the pose is wrong with it. So the
+        // body is looked at directly: not moving up or down, ground within 0.2 units under the feet, for a quarter of a
+        // second -> it is standing, whatever the flag says, and the pose is the standing one. What the flags said at that
+        // moment is written to ModLog.txt once. (Hornet has her own check, see TrackStuckPose.)
+        private float restSince = -1f;
+        private bool restingOnGround;
+        private bool rawGrounded;
+        private bool restLogged;
+
+        private void TrackResting()
+        {
+            bool candidate = !IsHornet && !rawGrounded && mode == Mode.Normal && !attacking && !wallSliding &&
+                             Mathf.Abs(rb.velocity.y) < 0.3f;
+            if (!candidate)
+            {
+                restSince = -1f;
+                restingOnGround = false;
+                return;
+            }
+
+            Bounds b = body.bounds;
+            RaycastHit2D under = Physics2D.BoxCast(new Vector2(b.center.x, b.min.y + 0.03f), new Vector2(b.size.x * 0.8f, 0.06f),
+                                                   0f, Vector2.down, 0.2f, TerrainMask);
+            if (under.collider == null)
+            {
+                restSince = -1f;
+                restingOnGround = false;
+                return;
+            }
+            if (restSince < 0f) restSince = Time.time;
+            if (Time.time - restSince < 0.25f) return;
+
+            restingOnGround = true;
+            if (!restLogged)
+            {
+                restLogged = true;
+                GameManager gm = GameManager.instance;
+                CompanionModMain.Say("Companion " + (Slot + 1) + " stood on the ground in its fall pose in " + (gm != null ? gm.sceneName : "?") +
+                                     ": game state " + (gm != null ? gm.gameState.ToString() : "?") + ", grounded flag " + grounded +
+                                     ", jumping " + jumping + ", ground " + under.distance.ToString("0.00") + " under the feet (" + under.collider.name +
+                                     "), speed " + rb.velocity + ", gravity " + rb.gravityScale.ToString("0.00") + ", clip " +
+                                     (anim != null && anim.CurrentClip != null ? anim.CurrentClip.name : "none") + ". Standing pose shown.");
+            }
+        }
+
+        // Written when a companion comes out while the player is in the air (he never landed within 6 seconds, or he is in a
+        // pose that lets them out): the first few times in a session, to see what the room was like.
+        private static int releaseLogs;
+
+        private void LogRelease()
+        {
+            if (hero.cState.onGround || releaseLogs >= 6) return;
+            releaseLogs++;
+            GameManager gm = GameManager.instance;
+            Rigidbody2D hrb = hero.GetComponent<Rigidbody2D>();
+            CompanionModMain.Say("Companion " + (Slot + 1) + " came out while the player was not on the ground, in " + (gm != null ? gm.sceneName : "?") +
+                                 ": player at " + (Vector2)hero.transform.position + ", speed " + (hrb != null ? hrb.velocity.y.ToString("0.0") : "?") +
+                                 ", accepting input " + hero.acceptingInput + ", game state " + (gm != null ? gm.gameState.ToString() : "?") + ".");
+        }
+
     }
 }

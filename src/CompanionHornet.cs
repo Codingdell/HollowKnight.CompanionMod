@@ -276,17 +276,17 @@ namespace CompanionMod
         //   Dive) and the dash thrust.
         //   she never has: Shade Cloak, Monarch Wings, Crystal Heart, Great Slash, Howling Wraiths.
 
-        private bool HasDash(PlayerData pd) { return IsHornet || pd.hasDash; }
-        private bool HasShadow(PlayerData pd) { return !IsHornet && pd.hasShadowDash; }
-        private bool HasDouble(PlayerData pd) { return !IsHornet && pd.hasDoubleJump; }
-        private bool HasWall(PlayerData pd) { return IsHornet || pd.hasWalljump; }
-        private bool HasSuper(PlayerData pd) { return !IsHornet && pd.hasSuperDash; }
-        private bool HasCyclone(PlayerData pd) { return IsHornet || pd.hasCyclone; }
-        private bool HasGreat(PlayerData pd) { return !IsHornet && pd.hasDashSlash; }
-        private bool HasDashSlash(PlayerData pd) { return IsHornet || pd.hasUpwardSlash; }
-        private int FireballLevel(PlayerData pd) { return IsHornet ? 1 : pd.fireballLevel; }
-        private int QuakeLevel(PlayerData pd) { return IsHornet ? 1 : pd.quakeLevel; }
-        private int ScreamLevel(PlayerData pd) { return IsHornet ? 0 : pd.screamLevel; }
+        private bool HasDash(PlayerData pd) { return IsHornet || (!IsRegret && pd.hasDash); }
+        private bool HasShadow(PlayerData pd) { return !IsHornet && !IsRegret && pd.hasShadowDash; }
+        private bool HasDouble(PlayerData pd) { return !IsHornet && !IsRegret && pd.hasDoubleJump; }
+        private bool HasWall(PlayerData pd) { return IsHornet || (!IsRegret && pd.hasWalljump); }
+        private bool HasSuper(PlayerData pd) { return !IsHornet && !IsRegret && pd.hasSuperDash; }
+        private bool HasCyclone(PlayerData pd) { return IsHornet || (!IsRegret && pd.hasCyclone); }
+        private bool HasGreat(PlayerData pd) { return !IsHornet && !IsRegret && pd.hasDashSlash; }
+        private bool HasDashSlash(PlayerData pd) { return IsHornet || (!IsRegret && pd.hasUpwardSlash); }
+        private int FireballLevel(PlayerData pd) { return IsHornet ? 1 : (IsRegret ? 0 : pd.fireballLevel); }
+        private int QuakeLevel(PlayerData pd) { return IsHornet ? 1 : (IsRegret ? 0 : pd.quakeLevel); }
+        private int ScreamLevel(PlayerData pd) { return IsHornet ? 0 : (IsRegret ? 0 : pd.screamLevel); }
 
         // She is quicker than the Knight: faster on the ground, shorter dash and attack cooldowns, a higher jump.
         private const float HornetSpeed = 1.25f;
@@ -322,6 +322,7 @@ namespace CompanionMod
         private void LateUpdate()
         {
             UpdateKnightFx();   // heal and double jump particles (CompanionEffects.cs)
+            if (IsRegret) UpdateRegret();
             if (!IsHornet) return;
 
             // Something of the Knight's may switch its renderer back on when it starts, so this runs every frame.

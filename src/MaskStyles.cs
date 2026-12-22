@@ -29,10 +29,14 @@ namespace CompanionMod
             get { return Path.Combine(Application.dataPath, "Managed/Mods/CompanionMod/masks"); }
         }
 
-        // The drawn mask a slot wears when nothing else is chosen.
+        // Hollow Knight's own plain mask (no horns): what every companion wears when nothing else is chosen. The five drawn
+        // masks with horns are there to tell companions apart.
+        internal const string Plain = "Hollow Knight";
+
+        // The drawn mask a companion wears when nothing else is chosen.
         internal static string Default(int slot)
         {
-            return BuiltIn[Mathf.Clamp(slot, 0, BuiltIn.Length - 1)];
+            return Plain;
         }
 
         internal static int BuiltInIndex(string style)
@@ -49,7 +53,7 @@ namespace CompanionMod
             {
                 Directory.CreateDirectory(Folder);
                 string note = Path.Combine(Folder, "README.txt");
-                if (File.Exists(note)) return;
+                if (File.Exists(note) && File.ReadAllText(note).Contains("copies of the built-in")) return;
                 File.WriteAllText(note,
                     "Your own health bar masks\r\n" +
                     "=========================\r\n" +
@@ -61,7 +65,10 @@ namespace CompanionMod
                     "- A see-through background is best. A plain white background works too: the white around the mask\r\n" +
                     "  is removed when the picture is loaded.\r\n" +
                     "- Any size works, it is scaled to about the height of the built-in masks. Tall pictures are fine.\r\n" +
-                    "- The picture is read again each time you open the mod menu.\r\n",
+                    "- The picture is read again each time you open the mod menu.\r\n\r\n" +
+                    "The files named Deer, Moose, Beetle, Rhino, Wasp and Hollow Knight (each with an _empty copy) are copies of the\r\n" +
+                    "built-in masks, written here as examples. They are not extra choices in the menu, and changing them changes\r\n" +
+                    "nothing. To make your own from one, copy it and give the copy another name.\r\n",
                     new System.Text.UTF8Encoding(false));
             }
             catch (System.Exception e)
@@ -82,6 +89,7 @@ namespace CompanionMod
                     {
                         string name = Path.GetFileNameWithoutExtension(file);
                         if (name.EndsWith("_empty", System.StringComparison.OrdinalIgnoreCase)) continue;
+                        if (IsBuiltInName(name)) continue;   // the copies of the built-in masks are examples, not extra choices
                         names.Add(name);
                     }
                 }
@@ -178,63 +186,183 @@ namespace CompanionMod
                 if (full == null) return null;
                 ClearWhiteBackground(full, w, h);
 
-                // Cut away the empty border, so the mask stands right on the head gap and in the middle of its place.
-                int minX = w, minY = h, maxX = -1, maxY = -1;
-                for (int y = 0; y < h; y++)
-                {
-                    for (int x = 0; x < w; x++)
-                    {
-                        if (full[y * w + x].a <= 10) continue;
-                        if (x < minX) minX = x;
-                        if (x > maxX) maxX = x;
-                        if (y < minY) minY = y;
-                        if (y > maxY) maxY = y;
-                    }
-                }
-                if (maxX < 0)
-                {
-                    CompanionModMain.Say("Mask picture '" + name + "' is empty (nothing but see-through); the usual mask is used.");
-                    return null;
-                }
-                int cw = maxX - minX + 1, ch = maxY - minY + 1;
-                Color32[] fullCut = Cut(full, w, minX, minY, cw, ch);
-
                 // The empty mask: a file of its own if there is one (same size), else the full one dimmed.
-                Color32[] emptyCut = null;
+                Color32[] emptyPx = null;
                 string emptyPath = Path.Combine(Folder, name + "_empty.png");
                 if (File.Exists(emptyPath))
                 {
                     int ew, eh;
-                    Color32[] emptyPx = ReadPicture(emptyPath, out ew, out eh);
-                    if (emptyPx != null && ew == w && eh == h)
+                    emptyPx = ReadPicture(emptyPath, out ew, out eh);
+                    if (emptyPx != null && ew == w && eh == h) ClearWhiteBackground(emptyPx, ew, eh);
+                    else
                     {
-                        ClearWhiteBackground(emptyPx, ew, eh);
-                        emptyCut = Cut(emptyPx, w, minX, minY, cw, ch);
+                        if (emptyPx != null)
+                            CompanionModMain.Say("Mask picture '" + name + "_empty' is not the same size as '" + name + "'; it is dimmed from the full one instead.");
+                        emptyPx = null;
                     }
-                    else if (emptyPx != null)
-                        CompanionModMain.Say("Mask picture '" + name + "_empty' is not the same size as '" + name + "'; it is dimmed from the full one instead.");
                 }
-                if (emptyCut == null) emptyCut = Dim(fullCut);
-
-                float height = PictureHeight;
-                float width = height * cw / ch;
-                if (width > PictureMaxWidth)
-                {
-                    width = PictureMaxWidth;
-                    height = width * ch / cw;
-                }
-                float pixelsPerUnit = ch / height;
-
-                var pair = new Sprite[2];
-                pair[0] = MakeSprite(fullCut, cw, ch, pixelsPerUnit);
-                pair[1] = MakeSprite(emptyCut, cw, ch, pixelsPerUnit);
-                CompanionModMain.Say("Mask picture '" + name + "' loaded (" + w + " x " + h + ", used at " + cw + " x " + ch + ").");
-                return pair;
+                return PairFrom(full, w, h, emptyPx, name);
             }
             catch (System.Exception e)
             {
                 CompanionModMain.Say("Mask picture '" + name + "' could not be used: " + e.Message);
                 return null;
+            }
+        }
+
+        // The full and the empty sprite from the pixels of a full mask (and of an empty one of the same size, or null: dimmed).
+        private static Sprite[] PairFrom(Color32[] full, int w, int h, Color32[] emptyPx, string label)
+        {
+            // Cut away the empty border, so the mask stands right on the head gap and in the middle of its place.
+            int minX = w, minY = h, maxX = -1, maxY = -1;
+            for (int y = 0; y < h; y++)
+            {
+                for (int x = 0; x < w; x++)
+                {
+                    if (full[y * w + x].a <= 10) continue;
+                    if (x < minX) minX = x;
+                    if (x > maxX) maxX = x;
+                    if (y < minY) minY = y;
+                    if (y > maxY) maxY = y;
+                }
+            }
+            if (maxX < 0)
+            {
+                CompanionModMain.Say("Mask picture '" + label + "' is empty (nothing but see-through); the usual mask is used.");
+                return null;
+            }
+            int cw = maxX - minX + 1, ch = maxY - minY + 1;
+            Color32[] fullCut = Cut(full, w, minX, minY, cw, ch);
+            Color32[] emptyCut = emptyPx != null ? Cut(emptyPx, w, minX, minY, cw, ch) : Dim(fullCut);
+
+            float height = PictureHeight;
+            float width = height * cw / ch;
+            if (width > PictureMaxWidth)
+            {
+                width = PictureMaxWidth;
+                height = width * ch / cw;
+            }
+            float pixelsPerUnit = ch / height;
+
+            var pair = new Sprite[2];
+            pair[0] = MakeSprite(fullCut, cw, ch, pixelsPerUnit);
+            pair[1] = MakeSprite(emptyCut, cw, ch, pixelsPerUnit);
+            CompanionModMain.Say("Mask picture '" + label + "' loaded (" + w + " x " + h + ", used at " + cw + " x " + ch + ").");
+            return pair;
+        }
+
+        // ---------------------------------------------------------------- the game's own mask
+
+        private static Sprite[] hudPair;
+        private static float hudNextTry;
+        private static int hudFails;
+
+        // Hollow Knight's own health mask, taken from the game's HUD (the picture is the game's, used while the game runs; it
+        // is not stored in the mod). It is looked for every few seconds until the HUD is there. False while it is not found
+        // (then the plain drawn mask is used).
+        internal static bool TryGetHudMask(out Sprite full, out Sprite empty)
+        {
+            full = null;
+            empty = null;
+            if (hudPair != null && hudPair[0] != null && hudPair[1] != null)
+            {
+                full = hudPair[0];
+                empty = hudPair[1];
+                return true;
+            }
+            if (hudFails >= 3 || Time.unscaledTime < hudNextTry) return false;
+            hudNextTry = Time.unscaledTime + 3f;
+            try
+            {
+                Color32[] fullPx, emptyPx;
+                int w, h;
+                int result = HudMask.Read(out fullPx, out emptyPx, out w, out h);
+                if (result == HudMask.NotThere) return false;
+                if (result == HudMask.Failed)
+                {
+                    hudFails++;
+                    return false;
+                }
+                hudPair = PairFrom(fullPx, w, h, emptyPx, Plain + " (game)");
+                if (hudPair == null)
+                {
+                    hudFails++;
+                    return false;
+                }
+                full = hudPair[0];
+                empty = hudPair[1];
+                SaveCopy(hudPair[0].texture, Plain + ".png", true);
+                SaveCopy(hudPair[1].texture, Plain + "_empty.png", true);
+                return true;
+            }
+            catch (System.Exception e)
+            {
+                hudFails++;
+                CompanionModMain.Say("The game's mask could not be read: " + e.Message);
+                return false;
+            }
+        }
+
+        // ---------------------------------------------------------------- copies of the built-in masks
+
+        private static bool exported;
+        private static MethodInfo encodePng;
+
+        // Writes the drawn masks (Deer, Moose, ...) as PNG files into the masks folder, with their empty versions, once per
+        // start and only when the file is not there yet. They are examples: copy one, give it another name and draw on it
+        // to make your own. They are not in the menu list themselves (the built-in masks already are).
+        internal static void ExportBuiltIns()
+        {
+            if (exported) return;
+            exported = true;
+            try
+            {
+                EnsureFolder();
+                foreach (string style in BuiltIn)
+                {
+                    Sprite full, empty;
+                    if (!CompanionMasks.GetSprites(style, out full, out empty)) continue;
+                    SaveCopy(full.texture, style + ".png");
+                    SaveCopy(empty.texture, style + "_empty.png");
+                }
+            }
+            catch (System.Exception e)
+            {
+                CompanionModMain.Say("The mask copies could not be written: " + e.Message);
+            }
+        }
+
+        private static bool IsBuiltInName(string name)
+        {
+            if (string.Equals(name, Plain, System.StringComparison.OrdinalIgnoreCase)) return true;
+            foreach (string style in BuiltIn)
+                if (string.Equals(name, style, System.StringComparison.OrdinalIgnoreCase)) return true;
+            return false;
+        }
+
+        private static void SaveCopy(Texture2D tex, string fileName, bool overwrite = false)
+        {
+            try
+            {
+                string path = Path.Combine(Folder, fileName);
+                if (tex == null || (!overwrite && File.Exists(path))) return;
+                if (encodePng == null)
+                {
+                    foreach (Assembly a in System.AppDomain.CurrentDomain.GetAssemblies())
+                    {
+                        System.Type type = a.GetType("UnityEngine.ImageConversion");
+                        if (type == null) continue;
+                        encodePng = type.GetMethod("EncodeToPNG", new[] { typeof(Texture2D) });
+                        if (encodePng != null) break;
+                    }
+                }
+                if (encodePng == null) return;
+                byte[] bytes = (byte[])encodePng.Invoke(null, new object[] { tex });
+                if (bytes != null) File.WriteAllBytes(path, bytes);
+            }
+            catch (System.Exception e)
+            {
+                CompanionModMain.Say("Mask copy '" + fileName + "' could not be written: " + e.Message);
             }
         }
 
